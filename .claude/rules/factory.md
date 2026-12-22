@@ -122,6 +122,11 @@ apply here too, with the exceptions below.
   and writes nothing on the board, and the `ticket-<id>` workflow that calls
   it moves the card. The Claude session ID is not stored: the `claude`
   adapter derives it from the ticket ID.
+- What the implementation agent may do is set in `paracell-factory.yaml`
+  (`implement.permissionMode`, `allowedTools`, `disallowedTools`). The
+  `claude` adapter holds it and passes it to `claude -p` as it is; it is not
+  a workflow value and is not in `ImplementRequest`. The factory gives no
+  default, and the queue agent's tools stay fixed in the adapter.
 - An activity calls a port and returns its result. It holds no rule.
 - An adapter fetches and stores, and owns the text it writes for people,
   such as issue comments and agent prompts.

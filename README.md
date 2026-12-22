@@ -110,7 +110,15 @@ go install github.com/hgsg11/paracell-factory/cmd/paracell-factory@latest
    implement:
      model: opus                   # claude -p の --model。省略時は claude の既定
      reviewPollInterval: 3m        # PR の状態を読む間隔。省略時 3m
+     permissionMode: acceptEdits   # claude -p の --permission-mode。省略時は渡さない
+     allowedTools:                 # claude -p の --allowedTools。省略時は渡さない
+       - "Bash(git *)"
+       - "Bash(gh *)"
+     disallowedTools:              # claude -p の --disallowedTools。省略時は渡さない
+       - "Bash(git push --force *)"
    ```
+
+   `permissionMode`、`allowedTools`、`disallowedTools` は、implement のエージェント（Cell の `claude -p`）に渡す権限です。`-p` には許可を答える人がいないので、ここで許していない、権限の確認が要る操作は通りません。3 つとも書かなければ何も渡さず、エージェントは `gh issue view` や `git` も使えずに PR を作らないまま終わります。`permissionMode` は `acceptEdits`、`auto`、`bypassPermissions`、`manual`、`dontAsk`、`plan` のどれかで、`bypassPermissions` はすべての操作を確認なしで許します。`allowedTools` と `disallowedTools` の書き方は Claude Code の決まりに従い、factory は中身を確かめずにそのまま渡します。queue のエージェントの権限は factory が決めていて、これらの設定では変わりません。
 
    `tickets.repository` は使わなくなりました。ボードに並んだ issue をすべて扱います。古いファイルに書いてあっても読み込みでエラーにはせず、無視します。
 

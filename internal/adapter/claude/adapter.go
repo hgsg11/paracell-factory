@@ -30,6 +30,34 @@ type Runner interface {
 type Adapter struct {
 	Runner Runner
 	Root   string
+	// Permissions are passed to the implementation agent as they are.
+	Permissions Permissions
+}
+
+// PermissionModes are the values `claude --permission-mode` accepts.
+var PermissionModes = []string{"acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"}
+
+// Permissions says what the implementation agent may do without asking.
+// `claude -p` has no one to ask, so an action that needs permission and is
+// not allowed here does not run. An empty field passes nothing.
+type Permissions struct {
+	Mode            string
+	AllowedTools    []string
+	DisallowedTools []string
+}
+
+func permissionArgs(permissions Permissions) []string {
+	var args []string
+	if permissions.Mode != "" {
+		args = append(args, "--permission-mode", permissions.Mode)
+	}
+	if len(permissions.AllowedTools) > 0 {
+		args = append(append(args, "--allowedTools"), permissions.AllowedTools...)
+	}
+	if len(permissions.DisallowedTools) > 0 {
+		args = append(append(args, "--disallowedTools"), permissions.DisallowedTools...)
+	}
+	return args
 }
 
 var _ port.AgentPort = Adapter{}
@@ -105,7 +133,7 @@ func (a Adapter) Implement(ctx context.Context, request port.ImplementRequest) e
 	if request.Attempt > 1 {
 		session = []string{"--resume", SessionID(ticket)}
 	}
-	args := append(append([]string{"-p", prompt}, session...), modelArgs(request.Model)...)
+	args := append(append(append([]string{"-p", prompt}, session...), modelArgs(request.Model)...), permissionArgs(a.Permissions)...)
 	if _, err := a.Runner.Output(ctx, command.Command{Dir: request.Workdir, Name: "claude", Args: args}); err != nil {
 		return fmt.Errorf("implementation agent for %s: %w", ticketName(request.Ticket), err)
 	}

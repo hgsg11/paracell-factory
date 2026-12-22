@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,12 @@ dispatch:
 implement:
   model: opus
   reviewPollInterval: 90s
+  permissionMode: acceptEdits
+  allowedTools:
+    - "Bash(git *)"
+    - Edit
+  disallowedTools:
+    - "Bash(git push --force *)"
 `)
 
 	cfg, err := Load(path)
@@ -66,6 +73,10 @@ implement:
 	}
 	if cfg.Dispatch.MaxImplementing != 5 || cfg.Implement.Model != "opus" || cfg.Implement.ReviewPollInterval != 90*time.Second {
 		t.Fatalf("dispatch = %+v, implement = %+v", cfg.Dispatch, cfg.Implement)
+	}
+	permissions := cfg.Implement.Permissions
+	if permissions.Mode != "acceptEdits" || !slices.Equal(permissions.AllowedTools, []string{"Bash(git *)", "Edit"}) || !slices.Equal(permissions.DisallowedTools, []string{"Bash(git push --force *)"}) {
+		t.Fatalf("permissions = %+v", permissions)
 	}
 }
 
@@ -88,6 +99,9 @@ func TestLoad_AC6_省略した項目は既定値になる(t *testing.T) {
 	}
 	if cfg.Implement.Model != "" {
 		t.Fatalf("model = %q, want empty", cfg.Implement.Model)
+	}
+	if p := cfg.Implement.Permissions; p.Mode != "" || p.AllowedTools != nil || p.DisallowedTools != nil {
+		t.Fatalf("permissions = %+v, want none", p)
 	}
 }
 
@@ -120,6 +134,9 @@ func TestLoad_AC6_不正な設定を拒否する(t *testing.T) {
 		"pollIntervalが0":    {minimalTickets + "implement:\n  reviewPollInterval: 0s\n", "implement.reviewPollInterval"},
 		"pollIntervalが負":    {minimalTickets + "implement:\n  reviewPollInterval: -1m\n", "implement.reviewPollInterval"},
 		"templateは持たない":     {minimalTickets + "template: self\n", "template"},
+		"permissionModeが不明": {minimalTickets + "implement:\n  permissionMode: yolo\n", `implement.permissionMode must be one of acceptEdits, auto, bypassPermissions, manual, dontAsk, plan, got "yolo"`},
+		"allowedToolsに空":    {minimalTickets + "implement:\n  allowedTools: [Edit, \"\"]\n", "implement.allowedTools[1] is empty"},
+		"disallowedToolsに空": {minimalTickets + "implement:\n  disallowedTools: [\" \"]\n", "implement.disallowedTools[0] is empty"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

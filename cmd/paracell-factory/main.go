@@ -158,7 +158,7 @@ func run(ctx context.Context, args []string, root string) error {
 			FailureLabel:  cfg.Tickets.FailureLabel,
 		},
 		CodeReview: githubpr.Adapter{Runner: execRunner},
-		Agent:      claude.Adapter{Runner: execRunner, Root: root},
+		Agent:      claude.Adapter{Runner: execRunner, Root: root, Permissions: cfg.Implement.Permissions},
 	})
 	if err != nil {
 		return err

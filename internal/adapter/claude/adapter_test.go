@@ -222,3 +222,37 @@ func TestSessionID_AC1_同じチケットIDなら同じUUIDで違うチケット
 		t.Fatalf("SessionID %q is not a UUID: %v", first, err)
 	}
 }
+
+func TestImplement_AC1_設定した権限を最初の試行とリトライの両方で渡す(t *testing.T) {
+	permissions := Permissions{
+		Mode:            "acceptEdits",
+		AllowedTools:    []string{"Bash(git *)", "Bash(gh *)"},
+		DisallowedTools: []string{"Bash(git push --force *)"},
+	}
+	want := []string{"--permission-mode", "acceptEdits", "--allowedTools", "Bash(git *)", "Bash(gh *)", "--disallowedTools", "Bash(git push --force *)"}
+	for _, attempt := range []int32{1, 2} {
+		runner := &recordingRunner{}
+
+		err := Adapter{Runner: runner, Permissions: permissions}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12, Model: "opus", Attempt: attempt})
+
+		if err != nil {
+			t.Fatal(err)
+		}
+		if args := runner.commands[0].Args; !slices.Equal(args[len(args)-len(want):], want) {
+			t.Fatalf("attempt %d args = %q, want them to end with %q", attempt, args, want)
+		}
+	}
+}
+
+func TestQueueTicket_AC1_implementの権限はqueueに渡さない(t *testing.T) {
+	runner := &recordingRunner{output: "RESULT: queued\n"}
+
+	_, err := Adapter{Runner: runner, Root: "/project", Permissions: Permissions{Mode: "bypassPermissions"}}.QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args := runner.commands[0].Args; len(args) != 4 || slices.Contains(args, "--permission-mode") {
+		t.Fatalf("queue args = %q", args)
+	}
+}

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/hgsg11/paracell-factory/internal/adapter/claude"
 	"github.com/hgsg11/paracell-factory/internal/adapter/githubproject"
 	"gopkg.in/yaml.v3"
 )
@@ -54,6 +56,7 @@ type Dispatch struct {
 type Implement struct {
 	Model              string
 	ReviewPollInterval time.Duration
+	Permissions        claude.Permissions
 }
 
 type file struct {
@@ -82,8 +85,11 @@ type file struct {
 		MaxImplementing *int `yaml:"maxImplementing"`
 	} `yaml:"dispatch"`
 	Implement struct {
-		Model              string `yaml:"model"`
-		ReviewPollInterval string `yaml:"reviewPollInterval"`
+		Model              string   `yaml:"model"`
+		ReviewPollInterval string   `yaml:"reviewPollInterval"`
+		PermissionMode     string   `yaml:"permissionMode"`
+		AllowedTools       []string `yaml:"allowedTools"`
+		DisallowedTools    []string `yaml:"disallowedTools"`
 	} `yaml:"implement"`
 }
 
@@ -127,11 +133,43 @@ func newConfig(raw file) (Config, error) {
 			return Config{}, fmt.Errorf("implement.reviewPollInterval must be positive, got %s", pollInterval)
 		}
 	}
+	permissions, err := newPermissions(raw)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		Tickets:   tickets,
 		Dispatch:  Dispatch{MaxImplementing: maxImplementing},
-		Implement: Implement{Model: strings.TrimSpace(raw.Implement.Model), ReviewPollInterval: pollInterval},
+		Implement: Implement{Model: strings.TrimSpace(raw.Implement.Model), ReviewPollInterval: pollInterval, Permissions: permissions},
 	}, nil
+}
+
+func newPermissions(raw file) (claude.Permissions, error) {
+	mode := strings.TrimSpace(raw.Implement.PermissionMode)
+	if mode != "" && !slices.Contains(claude.PermissionModes, mode) {
+		return claude.Permissions{}, fmt.Errorf("implement.permissionMode must be one of %s, got %q", strings.Join(claude.PermissionModes, ", "), mode)
+	}
+	allowed, err := tools("implement.allowedTools", raw.Implement.AllowedTools)
+	if err != nil {
+		return claude.Permissions{}, err
+	}
+	disallowed, err := tools("implement.disallowedTools", raw.Implement.DisallowedTools)
+	if err != nil {
+		return claude.Permissions{}, err
+	}
+	return claude.Permissions{Mode: mode, AllowedTools: allowed, DisallowedTools: disallowed}, nil
+}
+
+func tools(key string, values []string) ([]string, error) {
+	var result []string
+	for i, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			return nil, fmt.Errorf("%s[%d] is empty", key, i)
+		}
+		result = append(result, trimmed)
+	}
+	return result, nil
 }
 
 func newTickets(raw file) (Tickets, error) {
