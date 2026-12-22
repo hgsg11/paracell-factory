@@ -6,11 +6,22 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/hgsg11/paracell-factory/internal/adapter/command"
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
 )
 
 const resultPrefix = "RESULT:"
+
+// sessionNamespace is the UUID namespace of the Claude session IDs. A ticket's
+// session ID is the UUIDv5 of its ticket ID in this namespace, so the session
+// follows from the ticket ID and the factory stores none.
+var sessionNamespace = uuid.MustParse("6f1d2c1e-3b0a-4f43-9d55-6a2f0c7e8b14")
+
+// SessionID returns the Claude session ID of the ticket.
+func SessionID(ticket port.TicketRef) string {
+	return uuid.NewSHA1(sessionNamespace, []byte(ticket.ID)).String()
+}
 
 type Runner interface {
 	Output(ctx context.Context, command command.Command) (string, error)
@@ -90,36 +101,15 @@ func (a Adapter) Implement(ctx context.Context, request port.ImplementRequest) e
 	prompt := fmt.Sprintf("Implement development ticket %s as the single source of truth using the paracell-implement skill, "+
 		"verify its acceptance criteria, commit, push, and create a PR.\n\n%s "+
 		"Write a reference to the issue, %s, in the body of the pull request.", ticket.ID, issueSentence(ticket), issueReference(ticket))
-	session := []string{"--session-id", request.SessionID}
+	session := []string{"--session-id", SessionID(ticket)}
 	if request.Attempt > 1 {
-		session = []string{"--resume", request.SessionID}
+		session = []string{"--resume", SessionID(ticket)}
 	}
 	args := append(append([]string{"-p", prompt}, session...), modelArgs(request.Model)...)
 	if _, err := a.Runner.Output(ctx, command.Command{Dir: request.Workdir, Name: "claude", Args: args}); err != nil {
 		return fmt.Errorf("implementation agent for %s: %w", ticketName(request.Ticket), err)
 	}
 	return nil
-}
-
-func (a Adapter) Resume(ctx context.Context, request port.ResumeRequest) error {
-	args := append([]string{"-p", resumePrompt(request), "--resume", request.SessionID}, modelArgs(request.Model)...)
-	if _, err := a.Runner.Output(ctx, command.Command{Dir: request.Workdir, Name: "claude", Args: args}); err != nil {
-		return fmt.Errorf("resumed agent for %s: %w", ticketName(request.Ticket), err)
-	}
-	return nil
-}
-
-func resumePrompt(request port.ResumeRequest) string {
-	var prompt strings.Builder
-	fmt.Fprintf(&prompt, "Continue development ticket %s.\n\n%s", request.Ticket.ID, issueSentence(request.Ticket))
-	if len(request.Instructions) > 0 {
-		prompt.WriteString("\n\nInstructions from a person:\n")
-		for _, instruction := range request.Instructions {
-			fmt.Fprintf(&prompt, "- %s\n", instruction)
-		}
-	}
-	prompt.WriteString("\nAddress them, verify, commit, and push to the pull request.")
-	return prompt.String()
 }
 
 // issueSentence tells the agent that the paracell ticket ID is not the issue

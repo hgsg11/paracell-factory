@@ -119,13 +119,6 @@ func (a *Activities) Implement(ctx context.Context, request port.ImplementReques
 	return err
 }
 
-func (a *Activities) Resume(ctx context.Context, request port.ResumeRequest) error {
-	_, err := whileHeartbeating(ctx, a.HeartbeatInterval, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, a.Agent.Resume(ctx, request)
-	})
-	return err
-}
-
 func (a *Activities) Publish(ctx context.Context, deliveries []event.Delivery) error {
 	for _, delivery := range deliveries {
 		if err := a.Events.Deliver(ctx, delivery); err != nil {

@@ -44,6 +44,7 @@ func NewWorker(ctx context.Context, c client.Client, options Options, ports Port
 	w.RegisterWorkflowWithOptions(flows.Dispatch, workflow.RegisterOptions{Name: factoryworkflow.DispatchWorkflowName})
 	w.RegisterWorkflowWithOptions(flows.DispatchTick, workflow.RegisterOptions{Name: factoryworkflow.DispatchTickWorkflowName})
 	w.RegisterWorkflowWithOptions(flows.Ticket, workflow.RegisterOptions{Name: factoryworkflow.TicketWorkflowName})
+	w.RegisterWorkflowWithOptions(flows.Implement, workflow.RegisterOptions{Name: factoryworkflow.ImplementWorkflowName})
 	w.RegisterActivity(&activity.Activities{
 		Paracell:          ports.Paracell,
 		TicketTracker:     ports.TicketTracker,

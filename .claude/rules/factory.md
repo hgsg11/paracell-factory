@@ -28,14 +28,14 @@ apply here too, with the exceptions below.
     holds the repository and number of the pull request, and
     `PullRequestState`.
   - `AgentPort` for `claude -p`, with `QueueRequest`, `QueueReport`,
-    `ImplementRequest`, and `ResumeRequest`.
+    and `ImplementRequest`.
 - A value in `internal/domain/port` has no methods. It may have a `New`
   function that rejects values outside its fixed set, as `NewQueueResult`,
   `NewPullRequestState`, and `NewTicketRef` do. The domain declares no entity and no
   decision.
-- `internal/workflow` holds the `enqueue`, `dispatch`, `dispatch-tick`, and
-  `ticket-<id>` workflows and the table that routes each event to the
-  workflows it drives. `internal/workflow/event` declares `event.Port`,
+- `internal/workflow` holds the `enqueue`, `dispatch`, `dispatch-tick`,
+  `ticket-<id>`, and `implement-<id>` workflows and the table that routes
+  each event to the workflows it drives. `internal/workflow/event` declares `event.Port`,
   which delivers events between workflows, and
   `internal/workflow/execution` declares `RunningTicketsPort`, which lists
   the ticket IDs of the running `ticket-<id>` workflows. Both are Temporal
@@ -114,9 +114,14 @@ apply here too, with the exceptions below.
   and timers, and publishes events. It branches on the values ports return,
   on signals, and on errors. The order of the `Mark…` calls in the
   `ticket-<id>` workflow is the only thing that keeps the transitions in
-  order. A workflow keeps only working values, such as the Cell directory,
-  the agent session, the pull request, and whether an abandon was
-  asked for.
+  order. A workflow keeps only working values, such as the pull request
+  and whether an abandon was asked for.
+- A ticket carries only its ID (with the repository and number of its
+  issue). The `implement-<id>` workflow takes the ticket, runs the agent in
+  its Cell until it opens a pull request, and returns it; it keeps no state
+  and writes nothing on the board, and the `ticket-<id>` workflow that calls
+  it moves the card. The Claude session ID is not stored: the `claude`
+  adapter derives it from the ticket ID.
 - An activity calls a port and returns its result. It holds no rule.
 - An adapter fetches and stores, and owns the text it writes for people,
   such as issue comments and agent prompts.

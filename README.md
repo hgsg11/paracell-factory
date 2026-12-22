@@ -24,7 +24,8 @@
 | --- | --- | --- | --- |
 | enqueue | Schedule `paracell-enqueue` | 5 分ごと（前の回が動いていれば飛ばす） | ボードを読む。Status が「実装待ち」で、`ticket-<ID>` が動いておらず、失敗ラベルの付いていない open な issue を古い順に、headless の `claude -p` が paracell-queue スキルでキューに登録し、agent が `queued` と報告したら `ticket.enqueued` を発行する。動いている `ticket-<ID>` のうち、カードを「計画中」か「実装対象外」に戻されたものには `ticket.withdraw` を、not planned で閉じられたものには `ticket.not-planned` を送り、`ticket-<ID>` の動いていない not planned の issue はカードを「実装対象外」にする |
 | dispatch | `dispatch` | `ticket-<ID>` がカードを「キュー済み」にした後に出す `dispatch.requested`・`ticket.finished` と、Schedule `paracell-dispatch`（1 時間ごと） | 動いている `ticket-<ID>` をボードの列で待ち（「キュー済み」）と開始済み（「実装中」「PRレビュー中」）に分け、`maxImplementing` から開始済みの数を引いた数まで、待ちのチケットをボードの順に `paracell start <ID> --headless` で開始し、`ticket.started` を発行する。開始に失敗したチケットは飛ばして次へ進み、「キュー済み」に残って次の回にまた試す |
-| ticket | `ticket-<ID>` | `ticket.enqueued` / `ticket.started` | カードを「キュー済み」にしてから `dispatch.requested` を発行する。Cell のディレクトリで `claude -p` に実装から PR 作成までを任せ、`reviewPollInterval` ごとに PR の状態を読む。PR のコメントとレビューは読まず、agent を `--resume` で再開するのは `ticket.instruct` の指示だけ。merged なら `paracell done`、closed なら `paracell abandon` で終える。手順の節目でボードの Status を書く |
+| ticket | `ticket-<ID>` | `ticket.enqueued` / `ticket.started` | カードを「キュー済み」にしてから `dispatch.requested` を発行する。開始したらカードを「実装中」にして子の `implement-<ID>` を呼び、PR が返ったらカードを「PRレビュー中」にする。`reviewPollInterval` ごとに PR の状態を読み、PR のコメントとレビューは読まない。merged なら `paracell done`、closed なら `paracell abandon` で終える。手順の節目でボードの Status を書く |
+| implement | `implement-<ID>` | `ticket-<ID>` の子 workflow | Cell のディレクトリで `claude -p` に実装から PR 作成までを任せ、PR を返す。状態を持たず、入力はチケットだけ。ボードには書かない。Claude のセッション ID はチケット ID から決まる UUID で、activity のリトライでは同じセッションを `--resume` する |
 
 どのチケットを扱っているかは、動いている `ticket-<ID>` で決まります。enqueue と dispatch は、Temporal の一覧（`WorkflowType = "ticket" AND ExecutionStatus = "Running"`）でそのチケットの ID を求めます。paracell に、どのチケットが登録済みかは聞きません。
 
@@ -130,12 +131,6 @@ go install github.com/hgsg11/paracell-factory/cmd/paracell-factory@latest
    起動すると Schedule `paracell-enqueue` と `paracell-dispatch` がなければ作ります。
 
 ## 人が手を入れる
-
-- 実装中のチケットに指示を送ると、動いている agent を止め、指示を足して同じセッションで再開します。
-
-  ```sh
-  temporal workflow signal --workflow-id ticket-<ID> --name ticket.instruct --input '"既存のヘルパーを使って"'
-  ```
 
 - 失敗は状態にせず、失敗ラベル（既定 `要対応`）と issue への 1 回のコメントで知らせます。カードは止まった列に残ります。コメントには止まった段階、paracell やスキルが返したエラー、人がすることを書きます。issue を直してラベルを外すと再試行します。ラベルを付けるのは次の 2 つだけです。
   - チケットの中身が原因でキューに登録できなかったとき（変更範囲が特定できない、宣言が既存のファイルや plan と矛盾する）。カードは「実装待ち」のままです。
