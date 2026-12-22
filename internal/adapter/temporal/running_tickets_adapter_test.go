@@ -36,7 +36,7 @@ func executions(nextPageToken string, workflowIDs ...string) *workflowservice.Li
 	return response
 }
 
-func TestRunningTickets_AC6_動いているticket_workflowのissue番号をすべてのページから返す(t *testing.T) {
+func TestRunningTickets_AC6_動いているticket_workflowのチケットのIDをすべてのページから返す(t *testing.T) {
 	lister := &pagedLister{pages: []*workflowservice.ListWorkflowExecutionsResponse{
 		executions("next", "ticket-3", "ticket-5"),
 		executions("", "ticket-8"),

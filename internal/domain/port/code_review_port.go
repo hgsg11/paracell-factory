@@ -7,12 +7,13 @@ import (
 
 type CodeReviewPort interface {
 	FindPullRequest(ctx context.Context, workdir string) (PullRequestLookup, error)
-	PullRequestState(ctx context.Context, number int) (PullRequestState, error)
+	PullRequestState(ctx context.Context, repository string, number int) (PullRequestState, error)
 }
 
 type PullRequestLookup struct {
-	Found  bool
-	Number int
+	Found      bool
+	Repository string
+	Number     int
 }
 
 type PullRequestState string

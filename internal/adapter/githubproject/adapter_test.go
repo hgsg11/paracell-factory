@@ -11,17 +11,18 @@ import (
 	"time"
 
 	"github.com/hgsg11/paracell-factory/internal/adapter/command"
+	"github.com/hgsg11/paracell-factory/internal/domain/port"
 )
 
 const (
 	firstBoardPage = `{"data":{"user":{"projectV2":{"id":"P1","field":{"id":"F1","options":[{"id":"o-ready","name":"実装待ち"},{"id":"o-queued","name":"キュー済み"},{"id":"o-implementing","name":"実装中"},{"id":"o-review","name":"PRレビュー中"},{"id":"o-done","name":"Done"},{"id":"o-not-planned","name":"実装対象外"}]},
 "items":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[
-{"id":"I5","fieldValueByName":{"name":"実装待ち"},"content":{"number":5,"createdAt":"2026-12-01T00:00:00Z","state":"OPEN","stateReason":null,"repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[]}}},
-{"id":"I9","fieldValueByName":{"name":"実装待ち"},"content":{"number":9,"createdAt":"2026-12-01T00:00:00Z","state":"OPEN","repository":{"nameWithOwner":"o/other"},"labels":{"nodes":[]}}},
+{"id":"I5","fieldValueByName":{"name":"実装待ち"},"content":{"fullDatabaseId":"1005","number":5,"createdAt":"2026-12-01T00:00:00Z","state":"OPEN","stateReason":null,"repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[]}}},
+{"id":"I9","fieldValueByName":{"name":"実装待ち"},"content":{"fullDatabaseId":"2009","number":9,"createdAt":"2026-12-01T00:00:00Z","state":"OPEN","repository":{"nameWithOwner":"o/other"},"labels":{"nodes":[]}}},
 {"id":"D1","fieldValueByName":{"name":"実装待ち"},"content":{}}]}}}}}`
 	secondBoardPage = `{"data":{"user":{"projectV2":{"id":"P1","field":{"id":"F1","options":[{"id":"o-ready","name":"実装待ち"},{"id":"o-queued","name":"キュー済み"}]},
 "items":{"pageInfo":{"hasNextPage":false,"endCursor":"c2"},"nodes":[
-{"id":"I6","fieldValueByName":null,"content":{"number":6,"createdAt":"2026-12-02T00:00:00Z","state":"CLOSED","stateReason":"NOT_PLANNED","repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[]}}}]}}}}}`
+{"id":"I6","fieldValueByName":null,"content":{"fullDatabaseId":"1006","number":6,"createdAt":"2026-12-02T00:00:00Z","state":"CLOSED","stateReason":"NOT_PLANNED","repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[]}}}]}}}}}`
 )
 
 type fakeRunner struct {
@@ -46,6 +47,8 @@ func (r *fakeRunner) Output(_ context.Context, cmd command.Command) (string, err
 
 type card struct {
 	number    int
+	id        string
+	repo      string
 	column    string
 	state     string
 	reason    string
@@ -65,16 +68,24 @@ func boardPage(t *testing.T, cards ...card) string {
 		if c.column != "" {
 			status = map[string]string{"name": c.column}
 		}
+		id, repo := c.id, c.repo
+		if id == "" {
+			id = idOf(c.number)
+		}
+		if repo == "" {
+			repo = "o/r"
+		}
 		nodes = append(nodes, map[string]any{
 			"id":               "item-" + strconv.Itoa(c.number),
 			"fieldValueByName": status,
 			"content": map[string]any{
-				"number":      c.number,
-				"createdAt":   c.createdAt.Format(time.RFC3339),
-				"state":       c.state,
-				"stateReason": c.reason,
-				"repository":  map[string]string{"nameWithOwner": "o/r"},
-				"labels":      map[string]any{"nodes": labels},
+				"fullDatabaseId": id,
+				"number":         c.number,
+				"createdAt":      c.createdAt.Format(time.RFC3339),
+				"state":          c.state,
+				"stateReason":    c.reason,
+				"repository":     map[string]string{"nameWithOwner": repo},
+				"labels":         map[string]any{"nodes": labels},
 			},
 		})
 	}
@@ -109,7 +120,33 @@ func testColumns(t *testing.T) Columns {
 
 func newAdapter(t *testing.T, runner Runner) Adapter {
 	t.Helper()
-	return Adapter{Runner: runner, Repository: "o/r", Owner: "hgsg11", ProjectNumber: 1, StatusField: "Status", Columns: testColumns(t), FailureLabel: "要対応"}
+	return Adapter{Runner: runner, Owner: "hgsg11", ProjectNumber: 1, StatusField: "Status", Columns: testColumns(t), FailureLabel: "要対応"}
+}
+
+// idOf returns the fullDatabaseId of issue o/r#number in these tests. It
+// differs from the number so that a test sees which one the adapter uses.
+func idOf(number int) string {
+	return strconv.Itoa(1000 + number)
+}
+
+func ids(numbers ...int) []string {
+	ids := make([]string, 0, len(numbers))
+	for _, number := range numbers {
+		ids = append(ids, idOf(number))
+	}
+	return ids
+}
+
+func ticketOf(number int) port.TicketRef {
+	return port.TicketRef{ID: idOf(number), Repository: "o/r", Number: number}
+}
+
+func numbers(tickets []port.TicketRef) []string {
+	numbers := make([]string, 0, len(tickets))
+	for _, ticket := range tickets {
+		numbers = append(numbers, strconv.Itoa(ticket.Number))
+	}
+	return numbers
 }
 
 func argValue(cmd command.Command, name string) string {
@@ -143,12 +180,12 @@ func TestReadyTickets_AC5_実装待ちで未登録かつ要対応のないopen�
 	closed := card{number: 6, column: "実装待ち", state: "CLOSED", createdAt: base}
 	runner := &fakeRunner{outputs: []string{boardPage(t, third, first, labeled, registered, openIssue(5, "計画中"), closed)}}
 
-	got, err := newAdapter(t, runner).ReadyTickets(context.Background(), []string{"4"})
+	got, err := newAdapter(t, runner).ReadyTickets(context.Background(), ids(4))
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"1", "3"}; !slices.Equal(got, want) {
+	if want := []string{"1", "3"}; !slices.Equal(numbers(got), want) {
 		t.Fatalf("ReadyTickets = %v, want %v", got, want)
 	}
 }
@@ -161,7 +198,7 @@ func TestReadyTickets_AC5_失敗ラベルが空なら空のラベルを要対応
 
 	got, err := adapter.ReadyTickets(context.Background(), nil)
 
-	if err != nil || !slices.Equal(got, []string{"1"}) {
+	if err != nil || !slices.Equal(numbers(got), []string{"1"}) {
 		t.Fatalf("ReadyTickets = %v, %v; want [1]", got, err)
 	}
 }
@@ -176,12 +213,12 @@ func TestWithdrawnTickets_AC9_動いているチケットのうち計画中か�
 		closedAsNotPlanned(6, "実装対象外"),
 	)}}
 
-	got, err := newAdapter(t, runner).WithdrawnTickets(context.Background(), []string{"1", "2", "3", "6"})
+	got, err := newAdapter(t, runner).WithdrawnTickets(context.Background(), ids(1, 2, 3, 6))
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"1", "2"}; !slices.Equal(got, want) {
+	if want := []string{"1", "2"}; !slices.Equal(numbers(got), want) {
 		t.Fatalf("WithdrawnTickets = %v, want %v", got, want)
 	}
 }
@@ -196,12 +233,12 @@ func TestWaitingTickets_AC9_動いているチケットのうちキュー済み�
 		openIssue(6, "計画中"),
 	)}}
 
-	got, err := newAdapter(t, runner).WaitingTickets(context.Background(), []string{"2", "4", "5", "6", "7"})
+	got, err := newAdapter(t, runner).WaitingTickets(context.Background(), ids(2, 4, 5, 6, 7))
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"7", "2"}; !slices.Equal(got, want) {
+	if want := []string{"7", "2"}; !slices.Equal(numbers(got), want) {
 		t.Fatalf("WaitingTickets = %v, want %v", got, want)
 	}
 }
@@ -216,12 +253,12 @@ func TestStartedTickets_AC9_動いているチケットのうち実装中かPR�
 		openIssue(6, "実装対象外"),
 	)}}
 
-	got, err := newAdapter(t, runner).StartedTickets(context.Background(), []string{"1", "2", "4", "5", "6"})
+	got, err := newAdapter(t, runner).StartedTickets(context.Background(), ids(1, 2, 4, 5, 6))
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"1", "2"}; !slices.Equal(got, want) {
+	if want := []string{"1", "2"}; !slices.Equal(numbers(got), want) {
 		t.Fatalf("StartedTickets = %v, want %v", got, want)
 	}
 }
@@ -230,11 +267,11 @@ func TestWaitingTickets_AC9_ボードが読めなければエラーを返す(t *
 	failure := errors.New("gh: rate limited")
 	adapter := newAdapter(t, &fakeRunner{err: failure})
 
-	for name, query := range map[string]func(context.Context, []string) ([]string, error){
+	for name, query := range map[string]func(context.Context, []string) ([]port.TicketRef, error){
 		"WaitingTickets": adapter.WaitingTickets,
 		"StartedTickets": adapter.StartedTickets,
 	} {
-		if _, err := query(context.Background(), []string{"1"}); !errors.Is(err, failure) {
+		if _, err := query(context.Background(), ids(1)); !errors.Is(err, failure) {
 			t.Errorf("%s error = %v, want the board error", name, err)
 		}
 	}
@@ -252,12 +289,12 @@ func TestNotPlannedTickets_AC5_not_plannedで閉じた登録済みのチケッ�
 		closedAsNotPlanned(6, "PRレビュー中"),
 	)}}
 
-	got, err := newAdapter(t, runner).NotPlannedTickets(context.Background(), []string{"1", "2", "3", "4", "6"})
+	got, err := newAdapter(t, runner).NotPlannedTickets(context.Background(), ids(1, 2, 3, 4, 6))
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"1", "4", "6"}; !slices.Equal(got, want) {
+	if want := []string{"1", "4", "6"}; !slices.Equal(numbers(got), want) {
 		t.Fatalf("NotPlannedTickets = %v, want %v", got, want)
 	}
 }
@@ -273,17 +310,17 @@ func TestNotPlannedCards_AC5_not_plannedで閉じた未登録のissueを終わ�
 		closedAsNotPlanned(7, ""),
 	)}}
 
-	got, err := newAdapter(t, runner).NotPlannedCards(context.Background(), []string{"6"})
+	got, err := newAdapter(t, runner).NotPlannedCards(context.Background(), ids(6))
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"1", "2", "7"}; !slices.Equal(got, want) {
+	if want := []string{"1", "2", "7"}; !slices.Equal(numbers(got), want) {
 		t.Fatalf("NotPlannedCards = %v, want %v", got, want)
 	}
 }
 
-func TestReadyTickets_AC5_ボードの全ページからリポジトリのissueだけを読む(t *testing.T) {
+func TestReadyTickets_AC5_ボードの全ページからすべてのリポジトリのissueを読みfullDatabaseIdをIDにする(t *testing.T) {
 	runner := &fakeRunner{outputs: []string{firstBoardPage, secondBoardPage}}
 
 	got, err := newAdapter(t, runner).ReadyTickets(context.Background(), nil)
@@ -291,8 +328,9 @@ func TestReadyTickets_AC5_ボードの全ページからリポジトリのissue�
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"5"}; !slices.Equal(got, want) {
-		t.Fatalf("ReadyTickets = %v, want %v", got, want)
+	want := []port.TicketRef{{ID: "1005", Repository: "o/r", Number: 5}, {ID: "2009", Repository: "o/other", Number: 9}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ReadyTickets = %+v, want %+v", got, want)
 	}
 	first, second := runner.commands[0], runner.commands[1]
 	if first.Name != "gh" || first.Args[0] != "api" || first.Args[1] != "graphql" || argValue(first, "owner") != "hgsg11" || argValue(first, "number") != "1" || argValue(first, "field") != "Status" || argValue(first, "cursor") != "" {
@@ -313,7 +351,7 @@ func TestReadyTickets_AC5_ボードが読めなければボード付きのエラ
 		"Statusフィールドがない": {&fakeRunner{outputs: []string{`{"data":{"user":{"projectV2":{"id":"P1","field":null,"items":{"nodes":[]}}}}}`}}, "no single select field Status"},
 		"ghの失敗":          {&fakeRunner{err: failure}, "hgsg11/1"},
 		"JSONでない出力":      {&fakeRunner{outputs: []string{"not json"}}, "hgsg11/1"},
-		"未知のissueの状態":    {&fakeRunner{outputs: []string{boardPage(t, card{number: 5, column: "実装待ち", state: "LOCKED"})}}, "read issue 5"},
+		"未知のissueの状態":    {&fakeRunner{outputs: []string{boardPage(t, card{number: 5, column: "実装待ち", state: "LOCKED"})}}, "read issue o/r#5"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -360,11 +398,11 @@ func TestMark_AC5_各命令はカードのStatusを対応する列にする(t *t
 		mark   func(Adapter) error
 		option string
 	}{
-		{"MarkQueued", func(a Adapter) error { return a.MarkQueued(context.Background(), "5") }, "o-queued"},
-		{"MarkImplementing", func(a Adapter) error { return a.MarkImplementing(context.Background(), "5") }, "o-implementing"},
-		{"MarkInReview", func(a Adapter) error { return a.MarkInReview(context.Background(), "5") }, "o-review"},
-		{"MarkDone", func(a Adapter) error { return a.MarkDone(context.Background(), "5") }, "o-done"},
-		{"MarkNotPlanned", func(a Adapter) error { return a.MarkNotPlanned(context.Background(), "5") }, "o-not-planned"},
+		{"MarkQueued", func(a Adapter) error { return a.MarkQueued(context.Background(), ticketOf(5)) }, "o-queued"},
+		{"MarkImplementing", func(a Adapter) error { return a.MarkImplementing(context.Background(), ticketOf(5)) }, "o-implementing"},
+		{"MarkInReview", func(a Adapter) error { return a.MarkInReview(context.Background(), ticketOf(5)) }, "o-review"},
+		{"MarkDone", func(a Adapter) error { return a.MarkDone(context.Background(), ticketOf(5)) }, "o-done"},
+		{"MarkNotPlanned", func(a Adapter) error { return a.MarkNotPlanned(context.Background(), ticketOf(5)) }, "o-not-planned"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -389,7 +427,7 @@ func TestMark_AC5_各命令はカードのStatusを対応する列にする(t *t
 func TestMark_AC5_すでにその列なら書かない(t *testing.T) {
 	runner := &fakeRunner{outputs: []string{boardPage(t, openIssue(5, "キュー済み"))}}
 
-	err := newAdapter(t, runner).MarkQueued(context.Background(), "5")
+	err := newAdapter(t, runner).MarkQueued(context.Background(), ticketOf(5))
 
 	if err != nil || len(runner.commands) != 1 {
 		t.Fatalf("MarkQueued = %v after %d commands, want no update", err, len(runner.commands))
@@ -399,22 +437,22 @@ func TestMark_AC5_すでにその列なら書かない(t *testing.T) {
 func TestMark_AC5_選択肢かカードがなければエラーにする(t *testing.T) {
 	cases := map[string]struct {
 		pages   []string
-		issue   string
-		mark    func(Adapter, string) error
+		ticket  port.TicketRef
+		mark    func(Adapter, port.TicketRef) error
 		message string
 	}{
-		"選択肢がない": {[]string{boardPage(t, openIssue(5, "実装待ち"))}, "5",
-			func(a Adapter, issue string) error { return a.MarkImplementing(context.Background(), issue) }, `no option "実装中"`},
-		"カードがない": {[]string{boardPage(t, openIssue(5, "実装待ち"))}, "7",
-			func(a Adapter, issue string) error { return a.MarkQueued(context.Background(), issue) }, "the issue is not on project hgsg11/1"},
-		"別リポジトリだけ": {[]string{firstBoardPage, secondBoardPage}, "9",
-			func(a Adapter, issue string) error { return a.MarkQueued(context.Background(), issue) }, "the issue is not on project hgsg11/1"},
+		"選択肢がない": {[]string{boardPage(t, openIssue(5, "実装待ち"))}, ticketOf(5),
+			func(a Adapter, ticket port.TicketRef) error { return a.MarkImplementing(context.Background(), ticket) }, `no option "実装中"`},
+		"カードがない": {[]string{boardPage(t, openIssue(5, "実装待ち"))}, ticketOf(7),
+			func(a Adapter, ticket port.TicketRef) error { return a.MarkQueued(context.Background(), ticket) }, "is not on project hgsg11/1"},
+		"番号が同じで別のID": {[]string{firstBoardPage, secondBoardPage}, port.TicketRef{ID: "3005", Repository: "o/r", Number: 5},
+			func(a Adapter, ticket port.TicketRef) error { return a.MarkQueued(context.Background(), ticket) }, "is not on project hgsg11/1"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			runner := &fakeRunner{outputs: tc.pages}
 
-			err := tc.mark(newAdapter(t, runner), tc.issue)
+			err := tc.mark(newAdapter(t, runner), tc.ticket)
 
 			if err == nil || !strings.Contains(err.Error(), tc.message) {
 				t.Fatalf("error = %v, want it to mention %q", err, tc.message)
@@ -427,7 +465,7 @@ func TestMark_AC5_更新の失敗を返す(t *testing.T) {
 	failure := errors.New("gh: forbidden")
 	runner := &fakeRunner{outputs: []string{firstBoardPage, secondBoardPage}, callErrs: map[int]error{3: failure}}
 
-	err := newAdapter(t, runner).MarkQueued(context.Background(), "5")
+	err := newAdapter(t, runner).MarkQueued(context.Background(), ticketOf(5))
 
 	if !errors.Is(err, failure) || !strings.Contains(err.Error(), "update field Status of project hgsg11/1") {
 		t.Fatalf("error = %v, want the update error", err)
@@ -446,7 +484,7 @@ func TestHasFailure_AC5_issueに要対応ラベルが付いているかを答え
 		t.Run(name, func(t *testing.T) {
 			runner := &fakeRunner{outputs: []string{tc.output}}
 
-			got, err := newAdapter(t, runner).HasFailure(context.Background(), "5")
+			got, err := newAdapter(t, runner).HasFailure(context.Background(), ticketOf(5))
 
 			if err != nil || got != tc.want {
 				t.Fatalf("HasFailure = %v, %v; want %v", got, err, tc.want)
@@ -460,10 +498,10 @@ func TestHasFailure_AC5_issueに要対応ラベルが付いているかを答え
 
 func TestHasFailure_AC5_ghの失敗と不正なJSONをエラーにする(t *testing.T) {
 	failure := errors.New("gh: not logged in")
-	if _, err := newAdapter(t, &fakeRunner{err: failure}).HasFailure(context.Background(), "5"); !errors.Is(err, failure) {
+	if _, err := newAdapter(t, &fakeRunner{err: failure}).HasFailure(context.Background(), ticketOf(5)); !errors.Is(err, failure) {
 		t.Fatalf("error = %v, want the gh error", err)
 	}
-	if _, err := newAdapter(t, &fakeRunner{outputs: []string{"not json"}}).HasFailure(context.Background(), "5"); err == nil {
+	if _, err := newAdapter(t, &fakeRunner{outputs: []string{"not json"}}).HasFailure(context.Background(), ticketOf(5)); err == nil {
 		t.Fatal("HasFailure accepted invalid JSON")
 	}
 }
@@ -471,7 +509,7 @@ func TestHasFailure_AC5_ghの失敗と不正なJSONをエラーにする(t *test
 func TestReportFailure_AC5_要対応ラベルを付けてからカードの列と理由と人がすることをコメントする(t *testing.T) {
 	runner := &fakeRunner{outputs: []string{firstBoardPage, secondBoardPage, "", ""}}
 
-	err := newAdapter(t, runner).ReportFailure(context.Background(), "5", "no target names internal/x")
+	err := newAdapter(t, runner).ReportFailure(context.Background(), ticketOf(5), "no target names internal/x")
 
 	if err != nil {
 		t.Fatal(err)
@@ -493,9 +531,9 @@ func TestReportFailure_AC5_要対応ラベルを付けてからカードの列�
 func TestReportFailure_AC5_カードがなければラベルもコメントも付けずにエラーを返す(t *testing.T) {
 	runner := &fakeRunner{outputs: []string{firstBoardPage, secondBoardPage}}
 
-	err := newAdapter(t, runner).ReportFailure(context.Background(), "7", "rejected")
+	err := newAdapter(t, runner).ReportFailure(context.Background(), ticketOf(7), "rejected")
 
-	if err == nil || !strings.Contains(err.Error(), "the issue is not on project hgsg11/1") || len(runner.commands) != 2 {
+	if err == nil || !strings.Contains(err.Error(), "is not on project hgsg11/1") || len(runner.commands) != 2 {
 		t.Fatalf("error = %v after %d commands, want no label and no comment", err, len(runner.commands))
 	}
 }
@@ -504,7 +542,7 @@ func TestReportFailure_AC5_ラベルに失敗したらコメントせずにエ�
 	failure := errors.New("gh: label not found")
 	runner := &fakeRunner{outputs: []string{firstBoardPage, secondBoardPage}, callErrs: map[int]error{3: failure}}
 
-	err := newAdapter(t, runner).ReportFailure(context.Background(), "5", "rejected")
+	err := newAdapter(t, runner).ReportFailure(context.Background(), ticketOf(5), "rejected")
 
 	if !errors.Is(err, failure) || !strings.Contains(err.Error(), "要対応") || len(runner.commands) != 3 {
 		t.Fatalf("error = %v after %d commands, want only the failed label", err, len(runner.commands))
@@ -515,9 +553,9 @@ func TestReportFailure_AC5_コメントの失敗を返す(t *testing.T) {
 	failure := errors.New("gh: not logged in")
 	runner := &fakeRunner{outputs: []string{firstBoardPage, secondBoardPage, ""}, callErrs: map[int]error{4: failure}}
 
-	err := newAdapter(t, runner).ReportFailure(context.Background(), "5", "rejected")
+	err := newAdapter(t, runner).ReportFailure(context.Background(), ticketOf(5), "rejected")
 
-	if !errors.Is(err, failure) || !strings.Contains(err.Error(), "comment on issue 5") {
+	if !errors.Is(err, failure) || !strings.Contains(err.Error(), "comment on issue o/r#5") {
 		t.Fatalf("error = %v, want the comment error", err)
 	}
 }
@@ -540,5 +578,82 @@ func TestNewColumns_AC5_前後の空白を除いて各段階の列を持つ(t *t
 	want := Columns{planning: "計画中", ready: "実装待ち", queued: "キュー済み", implementing: "実装中", inReview: "PRレビュー中", done: "Done", notPlanned: "実装対象外"}
 	if columns != want {
 		t.Fatalf("columns = %+v, want %+v", columns, want)
+	}
+}
+
+func TestReadyTickets_AC5_2つのリポジトリの同じ番号のissueを別のIDのチケットとして返し動いているものはIDで除く(t *testing.T) {
+	app := card{number: 7, id: "3001", repo: "o/app", column: "実装待ち", state: "OPEN"}
+	web := card{number: 7, id: "4001", repo: "o/web", column: "実装待ち", state: "OPEN"}
+	running := card{number: 8, id: "5001", repo: "o/web", column: "実装待ち", state: "OPEN"}
+	adapter := newAdapter(t, &fakeRunner{outputs: []string{boardPage(t, app, web, running)}})
+
+	got, err := adapter.ReadyTickets(context.Background(), []string{"5001", "7"})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []port.TicketRef{{ID: "3001", Repository: "o/app", Number: 7}, {ID: "4001", Repository: "o/web", Number: 7}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ReadyTickets = %+v, want %+v", got, want)
+	}
+}
+
+func TestReadyTickets_AC5_ボードのqueryでissueのfullDatabaseIdを読む(t *testing.T) {
+	runner := &fakeRunner{outputs: []string{boardPage(t)}}
+
+	if _, err := newAdapter(t, runner).ReadyTickets(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(argValue(runner.commands[0], "query"), "fullDatabaseId") {
+		t.Fatalf("query = %s, want fullDatabaseId", argValue(runner.commands[0], "query"))
+	}
+}
+
+func TestReadyTickets_AC5_fullDatabaseIdは数のJSONでも読みなければエラーにする(t *testing.T) {
+	page := func(id string) string {
+		return `{"data":{"user":{"projectV2":{"id":"P1","field":{"id":"F1","options":[]},"items":{"pageInfo":{"hasNextPage":false},"nodes":[
+{"id":"I5","fieldValueByName":{"name":"実装待ち"},"content":{` + id + `"number":5,"createdAt":"2026-12-01T00:00:00Z","state":"OPEN","repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[]}}}]}}}}}`
+	}
+
+	got, err := newAdapter(t, &fakeRunner{outputs: []string{page(`"fullDatabaseId":3912345678,`)}}).ReadyTickets(context.Background(), nil)
+	if err != nil || len(got) != 1 || got[0].ID != "3912345678" {
+		t.Fatalf("ReadyTickets = %+v, %v; want ID 3912345678", got, err)
+	}
+	for _, id := range []string{``, `"fullDatabaseId":null,`} {
+		if _, err := newAdapter(t, &fakeRunner{outputs: []string{page(id)}}).ReadyTickets(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "o/r#5") {
+			t.Errorf("ReadyTickets with %q = %v, want an error naming o/r#5", id, err)
+		}
+	}
+}
+
+func TestIssueCommands_AC5_ghのissueコマンドはチケットのリポジトリと番号を使う(t *testing.T) {
+	other := port.TicketRef{ID: "2009", Repository: "o/other", Number: 9}
+	runner := &fakeRunner{outputs: []string{`{"labels":[]}`, firstBoardPage, secondBoardPage, "", ""}}
+	adapter := newAdapter(t, runner)
+
+	if _, err := adapter.HasFailure(context.Background(), other); err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.ReportFailure(context.Background(), other, "rejected"); err != nil {
+		t.Fatal(err)
+	}
+
+	got := commandArgs(slices.Concat(runner.commands[:1], runner.commands[3:]))
+	want := []string{"issue view 9 --repo o/other --json labels", "issue edit 9 --repo o/other --add-label 要対応", "issue comment 9 --repo o/other --body-file -"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("commands = %q, want %q", got, want)
+	}
+}
+
+func TestMark_AC5_カードはチケットのIDで探す(t *testing.T) {
+	runner := &fakeRunner{outputs: []string{firstBoardPage, secondBoardPage, ""}}
+
+	err := newAdapter(t, runner).MarkQueued(context.Background(), port.TicketRef{ID: "2009", Repository: "o/other", Number: 9})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := argValue(runner.commands[2], "item"); got != "I9" {
+		t.Fatalf("updated item = %q, want I9", got)
 	}
 }

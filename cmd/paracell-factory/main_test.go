@@ -141,7 +141,8 @@ func TestReadme_入れ方と設定と起動のしかたを書いている(t *tes
 	}
 	for _, fragment := range []string{
 		"`paracell.yaml` の隣に `paracell-factory.yaml` を置く",
-		"repository: ",
+		"project: ",
+		"`tickets.repository` は使わなくなりました",
 		"maxImplementing: ",
 		"`PARACELL_ROOT`",
 		"```sh\n   paracell-factory\n   ```",
@@ -182,4 +183,25 @@ func after(text string, heading string) string {
 		return ""
 	}
 	return rest
+}
+
+func TestReadme_チケットのIDと入れ替えの手順を書いている(t *testing.T) {
+	content, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readme := string(content)
+	ids := section(readme, "## チケットの ID\n")
+	migration := section(readme, "## issue の番号を ID にしていた factory から移る\n")
+
+	for _, fragment := range []string{"`fullDatabaseId`", "`ticket-<ID>`", "memo", "temporal workflow list", "<owner>/<repo>#<番号>"} {
+		if !strings.Contains(ids, fragment) {
+			t.Errorf("the ticket ID section does not contain %q", fragment)
+		}
+	}
+	for _, fragment := range []string{"temporal workflow terminate", "paracell done", "paracell dequeue", "`tickets.repository`"} {
+		if !strings.Contains(migration, fragment) {
+			t.Errorf("the migration section does not contain %q", fragment)
+		}
+	}
 }

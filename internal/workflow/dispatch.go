@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"github.com/hgsg11/paracell-factory/internal/domain/port"
 	"github.com/hgsg11/paracell-factory/internal/workflow/event"
 	"go.temporal.io/sdk/workflow"
 )
@@ -22,7 +23,7 @@ func (w Workflows) Dispatch(ctx workflow.Context, _ event.Event) error {
 }
 
 func (w Workflows) DispatchTick(ctx workflow.Context) error {
-	return publish(ctx, EventDispatchRequested, "")
+	return publish(ctx, EventDispatchRequested, port.TicketRef{})
 }
 
 func (w Workflows) startWaitingTickets(ctx workflow.Context) error {
@@ -30,30 +31,30 @@ func (w Workflows) startWaitingTickets(ctx workflow.Context) error {
 	if err := workflow.ExecuteActivity(portContext(ctx), activities.RunningTickets).Get(ctx, &running); err != nil {
 		return err
 	}
-	var started []string
+	var started []port.TicketRef
 	if err := workflow.ExecuteActivity(portContext(ctx), activities.StartedTickets, running).Get(ctx, &started); err != nil {
 		return err
 	}
-	var waiting []string
+	var waiting []port.TicketRef
 	if err := workflow.ExecuteActivity(portContext(ctx), activities.WaitingTickets, running).Get(ctx, &waiting); err != nil {
 		return err
 	}
-	for _, issue := range started {
-		if err := signalRunningTicket(ctx, EventTicketStarted, issue); err != nil {
+	for _, ticket := range started {
+		if err := signalRunningTicket(ctx, EventTicketStarted, ticket); err != nil {
 			return err
 		}
 	}
 	free := w.Settings.MaxImplementing - len(started)
-	for _, issue := range waiting {
+	for _, ticket := range waiting {
 		if free <= 0 {
 			break
 		}
-		if err := workflow.ExecuteActivity(singleAttemptContext(ctx), activities.StartTicket, issue).Get(ctx, nil); err != nil {
-			workflow.GetLogger(ctx).Warn("ticket was not started", "issue", issue, "error", err)
+		if err := workflow.ExecuteActivity(singleAttemptContext(ctx), activities.StartTicket, ticket).Get(ctx, nil); err != nil {
+			workflow.GetLogger(ctx).Warn("ticket was not started", "ticket", ticket.ID, "issue", IssueReference(ticket), "error", err)
 			continue
 		}
 		free--
-		if err := publish(ctx, EventTicketStarted, issue); err != nil {
+		if err := publish(ctx, EventTicketStarted, ticket); err != nil {
 			return err
 		}
 	}

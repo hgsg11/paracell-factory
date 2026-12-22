@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
@@ -15,11 +14,11 @@ import (
 
 type ticketRun struct {
 	settings         Settings
-	issue            string
+	ticket           port.TicketRef
 	workdir          string
 	sessionID        string
 	resumable        bool
-	pullRequest      int
+	pullRequest      port.PullRequestLookup
 	abandonRequested bool
 	instructions     []string
 	started          workflow.ReceiveChannel
@@ -29,13 +28,13 @@ type ticketRun struct {
 }
 
 func (w Workflows) Ticket(ctx workflow.Context, start event.Event) error {
-	issue := strings.TrimSpace(start.Issue)
-	if issue == "" {
-		return errors.New("ticket issue is required")
+	ticket, err := port.NewTicketRef(start.Ticket.ID, start.Ticket.Repository, start.Ticket.Number)
+	if err != nil {
+		return fmt.Errorf("start the ticket workflow: %w", err)
 	}
 	run := &ticketRun{
 		settings:   w.Settings,
-		issue:      issue,
+		ticket:     ticket,
 		started:    workflow.GetSignalChannel(ctx, EventTicketStarted),
 		instruct:   workflow.GetSignalChannel(ctx, SignalInstruct),
 		withdraw:   workflow.GetSignalChannel(ctx, SignalWithdraw),
@@ -47,7 +46,7 @@ func (w Workflows) Ticket(ctx workflow.Context, start event.Event) error {
 	if err := run.mark(ctx, activities.MarkQueued, "queued"); err != nil {
 		return err
 	}
-	if err := publish(ctx, EventDispatchRequested, issue); err != nil {
+	if err := publish(ctx, EventDispatchRequested, ticket); err != nil {
 		return err
 	}
 	return run.runUntilFinished(ctx)
@@ -63,7 +62,7 @@ func (r *ticketRun) runUntilFinished(ctx workflow.Context) error {
 			return err
 		}
 	}
-	return publish(ctx, EventTicketFinished, r.issue)
+	return publish(ctx, EventTicketFinished, r.ticket)
 }
 
 func (r *ticketRun) waitForStart(ctx workflow.Context) (bool, error) {
@@ -106,27 +105,27 @@ func (r *ticketRun) develop(ctx workflow.Context) error {
 }
 
 func (r *ticketRun) drop(ctx workflow.Context) error {
-	if err := workflow.ExecuteActivity(portContext(ctx), activities.DropTicket, r.issue).Get(ctx, nil); err != nil {
-		return fmt.Errorf("dequeue issue %s: %w", r.issue, err)
+	if err := workflow.ExecuteActivity(portContext(ctx), activities.DropTicket, r.ticket).Get(ctx, nil); err != nil {
+		return fmt.Errorf("dequeue %s: %w", describe(r.ticket), err)
 	}
 	return nil
 }
 
 func (r *ticketRun) implement(ctx workflow.Context) error {
-	if err := workflow.ExecuteActivity(portContext(ctx), activities.TicketWorkdir, r.issue).Get(ctx, &r.workdir); err != nil {
-		return fmt.Errorf("find the cell of issue %s: %w", r.issue, err)
+	if err := workflow.ExecuteActivity(portContext(ctx), activities.TicketWorkdir, r.ticket).Get(ctx, &r.workdir); err != nil {
+		return fmt.Errorf("find the cell of %s: %w", describe(r.ticket), err)
 	}
 	if err := r.runAgent(ctx); err != nil || r.abandonRequested {
 		return err
 	}
 	var lookup port.PullRequestLookup
 	if err := workflow.ExecuteActivity(portContext(ctx), activities.FindPullRequest, r.workdir).Get(ctx, &lookup); err != nil {
-		return fmt.Errorf("find the pull request of issue %s: %w", r.issue, err)
+		return fmt.Errorf("find the pull request of %s: %w", describe(r.ticket), err)
 	}
 	if !lookup.Found {
-		return fmt.Errorf("issue %s: the agent finished without opening a pull request", r.issue)
+		return fmt.Errorf("%s: the agent finished without opening a pull request", describe(r.ticket))
 	}
-	r.pullRequest = lookup.Number
+	r.pullRequest = lookup
 	return r.mark(ctx, activities.MarkInReview, "in review")
 }
 
@@ -143,8 +142,8 @@ func (r *ticketRun) review(ctx workflow.Context) error {
 			continue
 		}
 		var state port.PullRequestState
-		if err := workflow.ExecuteActivity(portContext(ctx), activities.PullRequestState, r.pullRequest).Get(ctx, &state); err != nil {
-			return fmt.Errorf("read pull request %d of issue %s: %w", r.pullRequest, r.issue, err)
+		if err := workflow.ExecuteActivity(portContext(ctx), activities.PullRequestState, r.pullRequest.Repository, r.pullRequest.Number).Get(ctx, &state); err != nil {
+			return fmt.Errorf("read pull request %s#%d of %s: %w", r.pullRequest.Repository, r.pullRequest.Number, describe(r.ticket), err)
 		}
 		switch state {
 		case port.PullRequestMerged:
@@ -175,20 +174,20 @@ func (r *ticketRun) waitForPoll(ctx workflow.Context) bool {
 }
 
 func (r *ticketRun) complete(ctx workflow.Context) error {
-	if err := workflow.ExecuteActivity(portContext(ctx), activities.FinishTicket, r.issue).Get(ctx, nil); err != nil {
-		return fmt.Errorf("finish issue %s: %w", r.issue, err)
+	if err := workflow.ExecuteActivity(portContext(ctx), activities.FinishTicket, r.ticket).Get(ctx, nil); err != nil {
+		return fmt.Errorf("finish %s: %w", describe(r.ticket), err)
 	}
 	return r.mark(ctx, activities.MarkDone, "done")
 }
 
 func (r *ticketRun) abandon(ctx workflow.Context) error {
 	for {
-		abandonErr := workflow.ExecuteActivity(singleAttemptContext(ctx), activities.AbandonTicket, r.issue).Get(ctx, nil)
+		abandonErr := workflow.ExecuteActivity(singleAttemptContext(ctx), activities.AbandonTicket, r.ticket).Get(ctx, nil)
 		if abandonErr == nil {
 			return r.mark(ctx, activities.MarkNotPlanned, "not planned")
 		}
-		if err := workflow.ExecuteActivity(portContext(ctx), activities.ReportFailure, r.issue, failureMessage(abandonErr)).Get(ctx, nil); err != nil {
-			return fmt.Errorf("report the failure of issue %s: %w", r.issue, err)
+		if err := workflow.ExecuteActivity(portContext(ctx), activities.ReportFailure, r.ticket, failureMessage(abandonErr)).Get(ctx, nil); err != nil {
+			return fmt.Errorf("report the failure of %s: %w", describe(r.ticket), err)
 		}
 		if err := r.waitForFailureCleared(ctx); err != nil {
 			return err
@@ -202,8 +201,8 @@ func (r *ticketRun) waitForFailureCleared(ctx workflow.Context) error {
 			return err
 		}
 		var failed bool
-		if err := workflow.ExecuteActivity(portContext(ctx), activities.HasFailure, r.issue).Get(ctx, &failed); err != nil {
-			return fmt.Errorf("read the failure label of issue %s: %w", r.issue, err)
+		if err := workflow.ExecuteActivity(portContext(ctx), activities.HasFailure, r.ticket).Get(ctx, &failed); err != nil {
+			return fmt.Errorf("read the failure label of %s: %w", describe(r.ticket), err)
 		}
 		if !failed {
 			return nil
@@ -245,7 +244,7 @@ func (r *ticketRun) runAgent(ctx workflow.Context) error {
 			}
 		}
 		if agentErr != nil {
-			return fmt.Errorf("agent for issue %s: %w", r.issue, agentErr)
+			return fmt.Errorf("agent for %s: %w", describe(r.ticket), agentErr)
 		}
 		r.instructions = nil
 		return nil
@@ -255,11 +254,11 @@ func (r *ticketRun) runAgent(ctx workflow.Context) error {
 func (r *ticketRun) startAgent(ctx workflow.Context) workflow.Future {
 	if !r.resumable {
 		return workflow.ExecuteActivity(agentContext(ctx), activities.Implement, port.ImplementRequest{
-			Workdir: r.workdir, Issue: r.issue, Model: r.settings.Model, SessionID: r.sessionID,
+			Workdir: r.workdir, Ticket: r.ticket, Model: r.settings.Model, SessionID: r.sessionID,
 		})
 	}
 	return workflow.ExecuteActivity(agentContext(ctx), activities.Resume, port.ResumeRequest{
-		Workdir: r.workdir, Issue: r.issue, Model: r.settings.Model, SessionID: r.sessionID,
+		Workdir: r.workdir, Ticket: r.ticket, Model: r.settings.Model, SessionID: r.sessionID,
 		Instructions: r.instructions,
 	})
 }
@@ -270,9 +269,9 @@ func (r *ticketRun) receiveInstruction(ctx workflow.Context, channel workflow.Re
 	r.instructions = append(r.instructions, instruction)
 }
 
-func (r *ticketRun) mark(ctx workflow.Context, mark func(context.Context, string) error, stage string) error {
-	if err := workflow.ExecuteActivity(portContext(ctx), mark, r.issue).Get(ctx, nil); err != nil {
-		return fmt.Errorf("mark issue %s as %s on the board: %w", r.issue, stage, err)
+func (r *ticketRun) mark(ctx workflow.Context, mark func(context.Context, port.TicketRef) error, stage string) error {
+	if err := workflow.ExecuteActivity(portContext(ctx), mark, r.ticket).Get(ctx, nil); err != nil {
+		return fmt.Errorf("mark %s as %s on the board: %w", describe(r.ticket), stage, err)
 	}
 	return nil
 }

@@ -20,24 +20,27 @@ type Adapter struct {
 
 var _ port.ParacellPort = Adapter{}
 
-func (a Adapter) StartTicket(ctx context.Context, issue string) error {
-	return a.run(ctx, "start issue "+issue, "start", issue, "--headless")
+// Each method passes only the ticket ID to paracell, which takes any non-empty
+// string as a ticket.
+
+func (a Adapter) StartTicket(ctx context.Context, ticket port.TicketRef) error {
+	return a.run(ctx, "start ticket "+ticket.ID, "start", ticket.ID, "--headless")
 }
 
-func (a Adapter) TicketWorkdir(issue string) string {
-	return filepath.Join(a.Root, ".paracell", "cells", issue)
+func (a Adapter) TicketWorkdir(ticket port.TicketRef) string {
+	return filepath.Join(a.Root, ".paracell", "cells", ticket.ID)
 }
 
-func (a Adapter) FinishTicket(ctx context.Context, issue string) error {
-	return a.run(ctx, "finish issue "+issue, "done", issue)
+func (a Adapter) FinishTicket(ctx context.Context, ticket port.TicketRef) error {
+	return a.run(ctx, "finish ticket "+ticket.ID, "done", ticket.ID)
 }
 
-func (a Adapter) AbandonTicket(ctx context.Context, issue string) error {
-	return a.run(ctx, "abandon issue "+issue, "abandon", issue)
+func (a Adapter) AbandonTicket(ctx context.Context, ticket port.TicketRef) error {
+	return a.run(ctx, "abandon ticket "+ticket.ID, "abandon", ticket.ID)
 }
 
-func (a Adapter) DropTicket(ctx context.Context, issue string) error {
-	return a.run(ctx, "dequeue issue "+issue, "dequeue", issue)
+func (a Adapter) DropTicket(ctx context.Context, ticket port.TicketRef) error {
+	return a.run(ctx, "dequeue ticket "+ticket.ID, "dequeue", ticket.ID)
 }
 
 func (a Adapter) run(ctx context.Context, purpose string, args ...string) error {

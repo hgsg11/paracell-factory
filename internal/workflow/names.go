@@ -1,6 +1,11 @@
 package workflow
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+
+	"github.com/hgsg11/paracell-factory/internal/domain/port"
+)
 
 const (
 	EnqueueWorkflowName      = "enqueue"
@@ -20,12 +25,24 @@ const (
 	SignalWithdraw         = "ticket.withdraw"
 	SignalNotPlanned       = "ticket.not-planned"
 	ticketWorkflowIDPrefix = "ticket-"
+
+	// TicketMemoIssue is the memo key of a ticket-<id> workflow that holds
+	// its issue as <owner>/<repo>#<number>.
+	TicketMemoIssue = "issue"
 )
 
-func TicketWorkflowID(issue string) string {
-	return ticketWorkflowIDPrefix + issue
+func TicketWorkflowID(id string) string {
+	return ticketWorkflowIDPrefix + id
 }
 
-func TicketIssue(workflowID string) (string, bool) {
+func TicketID(workflowID string) (string, bool) {
 	return strings.CutPrefix(workflowID, ticketWorkflowIDPrefix)
+}
+
+func IssueReference(ticket port.TicketRef) string {
+	return fmt.Sprintf("%s#%d", ticket.Repository, ticket.Number)
+}
+
+func describe(ticket port.TicketRef) string {
+	return fmt.Sprintf("issue %s (ticket %s)", IssueReference(ticket), ticket.ID)
 }

@@ -13,59 +13,81 @@ func (w Workflows) Enqueue(ctx workflow.Context) error {
 	if err := workflow.ExecuteActivity(portContext(ctx), activities.RunningTickets).Get(ctx, &running); err != nil {
 		return err
 	}
-	var notPlannedCards []string
+	var notPlannedCards []port.TicketRef
 	if err := workflow.ExecuteActivity(portContext(ctx), activities.NotPlannedCards, running).Get(ctx, &notPlannedCards); err != nil {
 		return err
 	}
-	var notPlannedTickets []string
+	var notPlannedTickets []port.TicketRef
 	if err := workflow.ExecuteActivity(portContext(ctx), activities.NotPlannedTickets, running).Get(ctx, &notPlannedTickets); err != nil {
 		return err
 	}
-	var withdrawnTickets []string
+	var withdrawnTickets []port.TicketRef
 	if err := workflow.ExecuteActivity(portContext(ctx), activities.WithdrawnTickets, running).Get(ctx, &withdrawnTickets); err != nil {
 		return err
 	}
-	var readyTickets []string
+	var readyTickets []port.TicketRef
 	if err := workflow.ExecuteActivity(portContext(ctx), activities.ReadyTickets, running).Get(ctx, &readyTickets); err != nil {
 		return err
 	}
 	var failures []error
-	for _, issue := range notPlannedCards {
-		if err := workflow.ExecuteActivity(portContext(ctx), activities.MarkNotPlanned, issue).Get(ctx, nil); err != nil {
-			failures = append(failures, fmt.Errorf("mark issue %s as not planned on the board: %w", issue, err))
+	for _, ticket := range notPlannedCards {
+		if err := workflow.ExecuteActivity(portContext(ctx), activities.MarkNotPlanned, ticket).Get(ctx, nil); err != nil {
+			failures = append(failures, fmt.Errorf("mark %s as not planned on the board: %w", describe(ticket), err))
 		}
 	}
-	for _, issue := range notPlannedTickets {
-		if err := signalRunningTicket(ctx, SignalNotPlanned, issue); err != nil {
+	for _, ticket := range notPlannedTickets {
+		if err := signalRunningTicket(ctx, SignalNotPlanned, ticket); err != nil {
 			failures = append(failures, err)
 		}
 	}
-	for _, issue := range withdrawnTickets {
-		if err := signalRunningTicket(ctx, SignalWithdraw, issue); err != nil {
+	for _, ticket := range withdrawnTickets {
+		if err := signalRunningTicket(ctx, SignalWithdraw, ticket); err != nil {
 			failures = append(failures, err)
 		}
 	}
-	for _, issue := range readyTickets {
-		if err := w.enqueueIssue(ctx, issue); err != nil {
+	if len(readyTickets) == 0 {
+		return errors.Join(failures...)
+	}
+	runningRefs, err := w.runningTicketRefs(ctx, running)
+	if err != nil {
+		return errors.Join(append(failures, err)...)
+	}
+	for _, ticket := range readyTickets {
+		if err := w.enqueueTicket(ctx, ticket, runningRefs); err != nil {
 			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func (w Workflows) enqueueIssue(ctx workflow.Context, issue string) error {
+// runningTicketRefs returns the tickets on the board among the running ones,
+// so that the queue agent can match paracell's ticket IDs to issues.
+func (w Workflows) runningTicketRefs(ctx workflow.Context, running []string) ([]port.TicketRef, error) {
+	var waiting []port.TicketRef
+	if err := workflow.ExecuteActivity(portContext(ctx), activities.WaitingTickets, running).Get(ctx, &waiting); err != nil {
+		return nil, err
+	}
+	var started []port.TicketRef
+	if err := workflow.ExecuteActivity(portContext(ctx), activities.StartedTickets, running).Get(ctx, &started); err != nil {
+		return nil, err
+	}
+	return append(waiting, started...), nil
+}
+
+func (w Workflows) enqueueTicket(ctx workflow.Context, ticket port.TicketRef, running []port.TicketRef) error {
 	var report port.QueueReport
-	if err := workflow.ExecuteActivity(agentContext(ctx), activities.QueueTicket, issue).Get(ctx, &report); err != nil {
-		return fmt.Errorf("queue issue %s: %w", issue, err)
+	request := port.QueueRequest{Ticket: ticket, Running: running}
+	if err := workflow.ExecuteActivity(agentContext(ctx), activities.QueueTicket, request).Get(ctx, &report); err != nil {
+		return fmt.Errorf("queue %s: %w", describe(ticket), err)
 	}
 	switch report.Result {
 	case port.QueueResultQueued:
-		return publish(ctx, EventTicketEnqueued, issue)
+		return publish(ctx, EventTicketEnqueued, ticket)
 	case port.QueueResultRejected:
-		return workflow.ExecuteActivity(portContext(ctx), activities.ReportFailure, issue, report.Message).Get(ctx, nil)
+		return workflow.ExecuteActivity(portContext(ctx), activities.ReportFailure, ticket, report.Message).Get(ctx, nil)
 	case port.QueueResultDeferred:
 		return nil
 	default:
-		return fmt.Errorf("queue issue %s: unknown queue result %q", issue, report.Result)
+		return fmt.Errorf("queue %s: unknown queue result %q", describe(ticket), report.Result)
 	}
 }

@@ -11,6 +11,8 @@ import (
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
 )
 
+var ticket12 = port.TicketRef{ID: "3012", Repository: "o/app", Number: 12}
+
 type recordingRunner struct {
 	output   string
 	err      error
@@ -25,7 +27,7 @@ func (r *recordingRunner) Output(_ context.Context, cmd command.Command) (string
 func TestQueueTicket_AC1_プロジェクトルートでPARACELL_CELLを外してclaudeを動かす(t *testing.T) {
 	runner := &recordingRunner{output: "queued 12\nRESULT: queued\n"}
 
-	_, err := Adapter{Runner: runner, Root: "/project"}.QueueTicket(context.Background(), "12")
+	_, err := Adapter{Runner: runner, Root: "/project"}.QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
 
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +44,7 @@ func TestQueueTicket_AC1_プロジェクトルートでPARACELL_CELLを外して
 func TestImplement_AC1_セッションIDとモデルを渡してworktreeで動かす(t *testing.T) {
 	runner := &recordingRunner{}
 
-	err := Adapter{Runner: runner}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Issue: "12", Model: "opus", SessionID: "s-1"})
+	err := Adapter{Runner: runner}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12, Model: "opus", SessionID: "s-1"})
 
 	if err != nil {
 		t.Fatal(err)
@@ -56,13 +58,13 @@ func TestImplement_AC1_セッションIDとモデルを渡してworktreeで動�
 func TestImplement_AC1_activityのリトライでは同じセッションをresumeする(t *testing.T) {
 	runner := &recordingRunner{}
 
-	err := Adapter{Runner: runner}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Issue: "12", SessionID: "s-1", Attempt: 2})
+	err := Adapter{Runner: runner}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12, SessionID: "s-1", Attempt: 2})
 
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := runner.commands[0]
-	if !slices.Equal(cmd.Args[2:], []string{"--resume", "s-1"}) || !strings.Contains(cmd.Args[1], "development ticket 12") {
+	if !slices.Equal(cmd.Args[2:], []string{"--resume", "s-1"}) || !strings.Contains(cmd.Args[1], "development ticket 3012") {
 		t.Fatalf("command = %+v", cmd)
 	}
 }
@@ -71,7 +73,7 @@ func TestResume_AC1_指示を足してresumeする(t *testing.T) {
 	runner := &recordingRunner{}
 
 	err := Adapter{Runner: runner}.Resume(context.Background(), port.ResumeRequest{
-		Workdir: "/cells/12", Issue: "12", Model: "opus", SessionID: "s-1",
+		Workdir: "/cells/12", Ticket: ticket12, Model: "opus", SessionID: "s-1",
 		Instructions: []string{"use the helper"},
 	})
 
@@ -88,8 +90,8 @@ func TestAdapter_AC1_ImplementとResumeのプロンプトにマーカーもフ�
 	runner := &recordingRunner{}
 	adapter := Adapter{Runner: runner}
 
-	implementErr := adapter.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Issue: "12", SessionID: "s-1"})
-	resumeErr := adapter.Resume(context.Background(), port.ResumeRequest{Workdir: "/cells/12", Issue: "12", SessionID: "s-1", Instructions: []string{"use the helper"}})
+	implementErr := adapter.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12, SessionID: "s-1"})
+	resumeErr := adapter.Resume(context.Background(), port.ResumeRequest{Workdir: "/cells/12", Ticket: ticket12, SessionID: "s-1", Instructions: []string{"use the helper"}})
 
 	if implementErr != nil || resumeErr != nil {
 		t.Fatalf("Implement = %v, Resume = %v", implementErr, resumeErr)
@@ -108,7 +110,7 @@ func TestAdapter_AC1_ImplementとResumeのプロンプトにマーカーもフ�
 func TestImplement_AC1_モデルが空ならmodelを付けない(t *testing.T) {
 	runner := &recordingRunner{}
 
-	err := Adapter{Runner: runner}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Issue: "12", SessionID: "s-1"})
+	err := Adapter{Runner: runner}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12, SessionID: "s-1"})
 
 	if err != nil {
 		t.Fatal(err)
@@ -123,17 +125,17 @@ func TestAdapter_AC1_claudeの失敗をissue付きで返す(t *testing.T) {
 	adapter := Adapter{Runner: &recordingRunner{err: failure}, Root: "/project"}
 	calls := map[string]func() error{
 		"QueueTicket": func() error {
-			_, err := adapter.QueueTicket(context.Background(), "12")
+			_, err := adapter.QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
 			return err
 		},
-		"Implement": func() error { return adapter.Implement(context.Background(), port.ImplementRequest{Issue: "12"}) },
-		"Resume":    func() error { return adapter.Resume(context.Background(), port.ResumeRequest{Issue: "12"}) },
+		"Implement": func() error { return adapter.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12}) },
+		"Resume":    func() error { return adapter.Resume(context.Background(), port.ResumeRequest{Ticket: ticket12}) },
 	}
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
 			err := call()
 
-			if !errors.Is(err, failure) || !strings.Contains(err.Error(), "issue 12") {
+			if !errors.Is(err, failure) || !strings.Contains(err.Error(), "issue o/app#12 (ticket 3012)") {
 				t.Fatalf("%s error = %v, want the runner error with the issue", name, err)
 			}
 		})
@@ -154,7 +156,7 @@ func TestQueueTicket_AC1_最後のRESULT行を結果としそれより前を理�
 		t.Run(name, func(t *testing.T) {
 			runner := &recordingRunner{output: tc.output}
 
-			report, err := Adapter{Runner: runner, Root: "/project"}.QueueTicket(context.Background(), "12")
+			report, err := Adapter{Runner: runner, Root: "/project"}.QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
 
 			if err != nil || report != tc.want {
 				t.Fatalf("QueueTicket = %+v, %v; want %+v", report, err, tc.want)
@@ -167,10 +169,75 @@ func TestQueueTicket_AC1_RESULT行がないか未知の結果ならエラーに�
 	for _, output := range []string{"", "queued 12", "RESULT: queued\nlater text", "RESULT: maybe"} {
 		runner := &recordingRunner{output: output}
 
-		_, err := Adapter{Runner: runner, Root: "/project"}.QueueTicket(context.Background(), "12")
+		_, err := Adapter{Runner: runner, Root: "/project"}.QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
 
-		if err == nil || !strings.Contains(err.Error(), "issue 12") {
+		if err == nil || !strings.Contains(err.Error(), "issue o/app#12 (ticket 3012)") {
 			t.Errorf("QueueTicket with output %q = %v, want an error", output, err)
+		}
+	}
+}
+
+func TestQueueTicket_AC1_指示文にissueの参照とパラセルのIDと動いているチケットの対応表を入れる(t *testing.T) {
+	runner := &recordingRunner{output: "RESULT: queued"}
+	request := port.QueueRequest{Ticket: ticket12, Running: []port.TicketRef{
+		{ID: "4007", Repository: "o/web", Number: 7},
+		{ID: "3009", Repository: "o/app", Number: 9},
+	}}
+
+	if _, err := (Adapter{Runner: runner, Root: "/project"}).QueueTicket(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	prompt := runner.commands[0].Args[1]
+	for _, part := range []string{
+		"GitHub issue o/app#12",
+		"gh issue view 12 --repo o/app",
+		"Use 3012 as the paracell ticket ID",
+		"`paracell queue`",
+		".paracell/plans/3012.paths",
+		"`--command`",
+		"paracell planned",
+		"- 4007: o/web#7\n",
+		"- 3009: o/app#9\n",
+	} {
+		if !strings.Contains(prompt, part) {
+			t.Errorf("prompt does not contain %q:\n%s", part, prompt)
+		}
+	}
+}
+
+func TestQueueTicket_AC1_動いているチケットがなければ対応表にないと書く(t *testing.T) {
+	runner := &recordingRunner{output: "RESULT: queued"}
+
+	if _, err := (Adapter{Runner: runner, Root: "/project"}).QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12}); err != nil {
+		t.Fatal(err)
+	}
+
+	if prompt := runner.commands[0].Args[1]; !strings.Contains(prompt, "- (none)") {
+		t.Fatalf("prompt = %s, want an empty table", prompt)
+	}
+}
+
+func TestImplementとResume_AC1_issueを読みPRの本文でissueを参照するよう指示する(t *testing.T) {
+	runner := &recordingRunner{}
+	adapter := Adapter{Runner: runner}
+
+	if err := adapter.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/3012", Ticket: ticket12, SessionID: "s-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Resume(context.Background(), port.ResumeRequest{Workdir: "/cells/3012", Ticket: ticket12, SessionID: "s-1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	implement, resume := runner.commands[0].Args[1], runner.commands[1].Args[1]
+	for _, part := range []string{"development ticket 3012", "paracell-implement", "gh issue view 12 --repo o/app", "o/app#12, in the body of the pull request"} {
+		if !strings.Contains(implement, part) {
+			t.Errorf("implement prompt does not contain %q:\n%s", part, implement)
+		}
+	}
+	for _, part := range []string{"development ticket 3012", "gh issue view 12 --repo o/app"} {
+		if !strings.Contains(resume, part) {
+			t.Errorf("resume prompt does not contain %q:\n%s", part, resume)
 		}
 	}
 }

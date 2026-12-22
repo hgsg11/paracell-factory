@@ -14,7 +14,9 @@ apply here too, with the exceptions below.
 ## Layout
 
 - `internal/domain/port` is the whole factory domain. It declares the four
-  ports the factory needs from outside and the values they exchange:
+  ports the factory needs from outside and the values they exchange. A
+  ticket is passed as `TicketRef`, which holds its ID, repository, and issue
+  number:
   - `ParacellPort` for paracell. It only gives commands: `StartTicket`,
     `FinishTicket`, `AbandonTicket`, and `DropTicket` return only an error,
     and `TicketWorkdir` returns the Cell directory without asking paracell.
@@ -22,20 +24,21 @@ apply here too, with the exceptions below.
     started, withdrawn, or closed as not planned, whether one carries the
     failure label, the `Mark…` commands that set its status, and
     `ReportFailure`.
-  - `CodeReviewPort` for pull requests, with `PullRequestLookup` and
+  - `CodeReviewPort` for pull requests, with `PullRequestLookup`, which
+    holds the repository and number of the pull request, and
     `PullRequestState`.
-  - `AgentPort` for `claude -p`, with `QueueReport`, `ImplementRequest`, and
-    `ResumeRequest`.
+  - `AgentPort` for `claude -p`, with `QueueRequest`, `QueueReport`,
+    `ImplementRequest`, and `ResumeRequest`.
 - A value in `internal/domain/port` has no methods. It may have a `New`
-  function that rejects values outside its fixed set, as `NewQueueResult`
-  and `NewPullRequestState` do. The domain declares no entity and no
+  function that rejects values outside its fixed set, as `NewQueueResult`,
+  `NewPullRequestState`, and `NewTicketRef` do. The domain declares no entity and no
   decision.
 - `internal/workflow` holds the `enqueue`, `dispatch`, `dispatch-tick`, and
   `ticket-<id>` workflows and the table that routes each event to the
   workflows it drives. `internal/workflow/event` declares `event.Port`,
   which delivers events between workflows, and
   `internal/workflow/execution` declares `RunningTicketsPort`, which lists
-  the issues of the running `ticket-<id>` workflows. Both are Temporal
+  the ticket IDs of the running `ticket-<id>` workflows. Both are Temporal
   concerns and stay out of the domain.
 - `internal/activity` holds the activities. Each one calls one port method,
   and the agent activities also heartbeat so that a cancel reaches them.
@@ -64,11 +67,34 @@ apply here too, with the exceptions below.
   `ParacellPort`, which `paracellcli` carries out with a `paracell` command.
 - The contract with paracell is only the command names and arguments, the
   exit code, the `paracell.yaml` at the workspace root, and the Cell
-  directory `.paracell/cells/<issue>` that the paracell README promises.
+  directory `.paracell/cells/<id>` that the paracell README promises.
   The `paracell` command is found on `PATH`. Exit code 0 is success; any other exit code is
   an error that carries the standard error.
 - `internal/domain` imports only the standard library.
 - `internal/package_layout_test.go` checks these rules.
+
+## Ticket IDs
+
+- Keeping ticket IDs unique is the ticket tracker's job. `TicketTrackerPort`
+  returns a `TicketRef` for each issue on the board, and its ID is unique
+  among them. `githubproject` uses the issue's `fullDatabaseId`. The factory
+  neither makes nor stores an ID.
+- The factory handles every issue on the board, whatever its repository; it
+  has no list of repositories. A ticket changes one repository, the one
+  that holds its issue.
+- Each adapter uses the part of `TicketRef` it needs: `paracellcli` passes
+  only the ID to paracell, the Cell directory is `.paracell/cells/<id>`, and
+  `githubproject` runs `gh issue … --repo <repository> <number>`. The
+  workflow ID is `ticket-<id>`, and its memo `issue` holds
+  `<owner>/<repo>#<number>` so that a person can tell the issue in
+  `temporal workflow list`.
+- `githubpr` looks for the pull request in each worktree of the Cell: the
+  Cell directory when it holds `.git`, and each directory under it that
+  holds `.git`. It reports none when it finds none and an error when it
+  finds more than one.
+- The paracell skills read the issue by the ticket ID, so the `claude`
+  prompts tell the agent the issue and the paracell ticket ID apart, and the
+  queue prompt lists the running tickets with their issues.
 
 ## Who does what
 
@@ -82,14 +108,14 @@ apply here too, with the exceptions below.
   `domain-model.md` that an adapter does not decide what values mean: the
   board is the factory's ticket store and its columns carry the meaning.
   Which tickets the factory handles is not known to the adapter: they are
-  the running `ticket-<id>` workflows, and the workflow passes their issue
-  numbers in.
+  the running `ticket-<id>` workflows, and the workflow passes their ticket
+  IDs in.
 - A workflow runs steps and waits: it calls activities, waits on signals
   and timers, and publishes events. It branches on the values ports return,
   on signals, and on errors. The order of the `Mark…` calls in the
   `ticket-<id>` workflow is the only thing that keeps the transitions in
   order. A workflow keeps only working values, such as the Cell directory,
-  the agent session, the pull request number, and whether an abandon was
+  the agent session, the pull request, and whether an abandon was
   asked for.
 - An activity calls a port and returns its result. It holds no rule.
 - An adapter fetches and stores, and owns the text it writes for people,

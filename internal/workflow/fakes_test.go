@@ -3,7 +3,9 @@ package workflow_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -54,7 +56,8 @@ type fakeParacell struct {
 	dropped     []string
 }
 
-func (p *fakeParacell) StartTicket(_ context.Context, issue string) error {
+func (p *fakeParacell) StartTicket(_ context.Context, ticket port.TicketRef) error {
+	issue := ticket.ID
 	p.mu.Lock()
 	p.started = append(p.started, issue)
 	err := p.startErrs[issue]
@@ -67,18 +70,20 @@ func (p *fakeParacell) StartTicket(_ context.Context, issue string) error {
 	return err
 }
 
-func (p *fakeParacell) TicketWorkdir(issue string) string {
-	return "/project/.paracell/cells/" + issue
+func (p *fakeParacell) TicketWorkdir(ticket port.TicketRef) string {
+	return "/project/.paracell/cells/" + ticket.ID
 }
 
-func (p *fakeParacell) FinishTicket(_ context.Context, issue string) error {
+func (p *fakeParacell) FinishTicket(_ context.Context, ticket port.TicketRef) error {
+	issue := ticket.ID
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.finished = append(p.finished, issue)
 	return p.finishErr
 }
 
-func (p *fakeParacell) AbandonTicket(_ context.Context, issue string) error {
+func (p *fakeParacell) AbandonTicket(_ context.Context, ticket port.TicketRef) error {
+	issue := ticket.ID
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.abandoned = append(p.abandoned, issue)
@@ -90,7 +95,8 @@ func (p *fakeParacell) AbandonTicket(_ context.Context, issue string) error {
 	return err
 }
 
-func (p *fakeParacell) DropTicket(_ context.Context, issue string) error {
+func (p *fakeParacell) DropTicket(_ context.Context, ticket port.TicketRef) error {
+	issue := ticket.ID
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.dropped = append(p.dropped, issue)
@@ -115,12 +121,12 @@ type mark struct {
 
 type fakeTracker struct {
 	mu                sync.Mutex
-	ready             []string
-	waiting           []string
-	started           []string
-	withdrawn         []string
-	notPlannedTickets []string
-	notPlannedCards   []string
+	ready             []port.TicketRef
+	waiting           []port.TicketRef
+	started           []port.TicketRef
+	withdrawn         []port.TicketRef
+	notPlannedTickets []port.TicketRef
+	notPlannedCards   []port.TicketRef
 	failed            map[string]bool
 	queryArgs         map[string][]string
 	marks             []mark
@@ -131,38 +137,38 @@ type fakeTracker struct {
 	hasFailureCalls   int
 }
 
-func (t *fakeTracker) ReadyTickets(_ context.Context, running []string) ([]string, error) {
-	return t.answer("ReadyTickets", running, func() []string { return t.ready }), nil
+func (t *fakeTracker) ReadyTickets(_ context.Context, running []string) ([]port.TicketRef, error) {
+	return t.answer("ReadyTickets", running, func() []port.TicketRef { return t.ready }), nil
 }
 
-func (t *fakeTracker) WaitingTickets(_ context.Context, running []string) ([]string, error) {
-	return t.answer("WaitingTickets", running, func() []string { return t.waiting }), nil
+func (t *fakeTracker) WaitingTickets(_ context.Context, running []string) ([]port.TicketRef, error) {
+	return t.answer("WaitingTickets", running, func() []port.TicketRef { return t.waiting }), nil
 }
 
-func (t *fakeTracker) StartedTickets(_ context.Context, running []string) ([]string, error) {
-	return t.answer("StartedTickets", running, func() []string { return t.started }), nil
+func (t *fakeTracker) StartedTickets(_ context.Context, running []string) ([]port.TicketRef, error) {
+	return t.answer("StartedTickets", running, func() []port.TicketRef { return t.started }), nil
 }
 
-func (t *fakeTracker) WithdrawnTickets(_ context.Context, running []string) ([]string, error) {
-	return t.answer("WithdrawnTickets", running, func() []string { return t.withdrawn }), nil
+func (t *fakeTracker) WithdrawnTickets(_ context.Context, running []string) ([]port.TicketRef, error) {
+	return t.answer("WithdrawnTickets", running, func() []port.TicketRef { return t.withdrawn }), nil
 }
 
-func (t *fakeTracker) NotPlannedTickets(_ context.Context, running []string) ([]string, error) {
-	return t.answer("NotPlannedTickets", running, func() []string { return t.notPlannedTickets }), nil
+func (t *fakeTracker) NotPlannedTickets(_ context.Context, running []string) ([]port.TicketRef, error) {
+	return t.answer("NotPlannedTickets", running, func() []port.TicketRef { return t.notPlannedTickets }), nil
 }
 
-func (t *fakeTracker) NotPlannedCards(_ context.Context, running []string) ([]string, error) {
-	return t.answer("NotPlannedCards", running, func() []string { return t.notPlannedCards }), nil
+func (t *fakeTracker) NotPlannedCards(_ context.Context, running []string) ([]port.TicketRef, error) {
+	return t.answer("NotPlannedCards", running, func() []port.TicketRef { return t.notPlannedCards }), nil
 }
 
-func (t *fakeTracker) answer(query string, issues []string, configured func() []string) []string {
+func (t *fakeTracker) answer(query string, issues []string, configured func() []port.TicketRef) []port.TicketRef {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.queryArgs[query] = slices.Clone(issues)
 	return slices.Clone(configured())
 }
 
-func (t *fakeTracker) moveOnBoard(waiting []string, started []string) {
+func (t *fakeTracker) moveOnBoard(waiting []port.TicketRef, started []port.TicketRef) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.waiting = waiting
@@ -175,7 +181,8 @@ func (t *fakeTracker) argsOf(query string) []string {
 	return slices.Clone(t.queryArgs[query])
 }
 
-func (t *fakeTracker) HasFailure(_ context.Context, issue string) (bool, error) {
+func (t *fakeTracker) HasFailure(_ context.Context, ticket port.TicketRef) (bool, error) {
+	issue := ticket.ID
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.hasFailureCalls++
@@ -185,24 +192,24 @@ func (t *fakeTracker) HasFailure(_ context.Context, issue string) (bool, error) 
 	return t.failed[issue], nil
 }
 
-func (t *fakeTracker) MarkQueued(_ context.Context, issue string) error {
-	return t.record(issue, "Queued")
+func (t *fakeTracker) MarkQueued(_ context.Context, ticket port.TicketRef) error {
+	return t.record(ticket.ID, "Queued")
 }
 
-func (t *fakeTracker) MarkImplementing(_ context.Context, issue string) error {
-	return t.record(issue, "Implementing")
+func (t *fakeTracker) MarkImplementing(_ context.Context, ticket port.TicketRef) error {
+	return t.record(ticket.ID, "Implementing")
 }
 
-func (t *fakeTracker) MarkInReview(_ context.Context, issue string) error {
-	return t.record(issue, "InReview")
+func (t *fakeTracker) MarkInReview(_ context.Context, ticket port.TicketRef) error {
+	return t.record(ticket.ID, "InReview")
 }
 
-func (t *fakeTracker) MarkDone(_ context.Context, issue string) error {
-	return t.record(issue, "Done")
+func (t *fakeTracker) MarkDone(_ context.Context, ticket port.TicketRef) error {
+	return t.record(ticket.ID, "Done")
 }
 
-func (t *fakeTracker) MarkNotPlanned(_ context.Context, issue string) error {
-	return t.record(issue, "NotPlanned")
+func (t *fakeTracker) MarkNotPlanned(_ context.Context, ticket port.TicketRef) error {
+	return t.record(ticket.ID, "NotPlanned")
 }
 
 func (t *fakeTracker) record(issue string, status string) error {
@@ -215,7 +222,8 @@ func (t *fakeTracker) record(issue string, status string) error {
 	return nil
 }
 
-func (t *fakeTracker) ReportFailure(_ context.Context, issue string, message string) error {
+func (t *fakeTracker) ReportFailure(_ context.Context, ticket port.TicketRef, message string) error {
+	issue := ticket.ID
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.reportErr != nil {
@@ -257,16 +265,18 @@ type fakeCodeReview struct {
 	states     []port.PullRequestState
 	stateErr   error
 	stateCalls int
+	stateArgs  []string
 }
 
 func (c *fakeCodeReview) FindPullRequest(context.Context, string) (port.PullRequestLookup, error) {
 	return c.lookup, c.lookupErr
 }
 
-func (c *fakeCodeReview) PullRequestState(context.Context, int) (port.PullRequestState, error) {
+func (c *fakeCodeReview) PullRequestState(_ context.Context, repository string, number int) (port.PullRequestState, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.stateCalls++
+	c.stateArgs = append(c.stateArgs, fmt.Sprintf("%s#%d", repository, number))
 	if c.stateErr != nil {
 		return "", c.stateErr
 	}
@@ -291,13 +301,16 @@ type fakeAgent struct {
 	failures    int
 	onImplement func(ctx context.Context) error
 	queued      []string
+	queueRuns   [][]port.TicketRef
 	implements  []port.ImplementRequest
 	resumes     []port.ResumeRequest
 }
 
-func (a *fakeAgent) QueueTicket(_ context.Context, issue string) (port.QueueReport, error) {
+func (a *fakeAgent) QueueTicket(_ context.Context, request port.QueueRequest) (port.QueueReport, error) {
+	issue := request.Ticket.ID
 	a.mu.Lock()
 	a.queued = append(a.queued, issue)
+	a.queueRuns = append(a.queueRuns, request.Running)
 	a.mu.Unlock()
 	if a.accepts[issue] {
 		return port.QueueReport{Result: port.QueueResultQueued}, nil
@@ -423,4 +436,46 @@ func requireCompleted(t *testing.T, env *testsuite.TestWorkflowEnvironment) {
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatalf("workflow failed: %v", err)
 	}
+}
+
+const testRepository = "o/app"
+
+// ref returns the ticket whose ID and issue number are both id, on the
+// repository testRepository.
+func ref(id string) port.TicketRef {
+	number, err := strconv.Atoi(id)
+	if err != nil {
+		panic(err)
+	}
+	return port.TicketRef{ID: id, Repository: testRepository, Number: number}
+}
+
+func refs(ids ...string) []port.TicketRef {
+	tickets := make([]port.TicketRef, 0, len(ids))
+	for _, id := range ids {
+		tickets = append(tickets, ref(id))
+	}
+	return tickets
+}
+
+func (e *fakeEvents) tickets() []port.TicketRef {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var tickets []port.TicketRef
+	for _, delivery := range e.deliveries {
+		tickets = append(tickets, delivery.Event.Ticket)
+	}
+	return tickets
+}
+
+func (e *fakeEvents) memoIssues() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var issues []string
+	for _, delivery := range e.deliveries {
+		if issue, ok := delivery.Memo[factoryworkflow.TicketMemoIssue]; ok {
+			issues = append(issues, issue)
+		}
+	}
+	return issues
 }

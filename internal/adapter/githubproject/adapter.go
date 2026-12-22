@@ -27,6 +27,7 @@ const boardQuery = `query($owner: String!, $number: Int!, $field: String!, $curs
           fieldValueByName(name: $field) { ... on ProjectV2ItemFieldSingleSelectValue { name } }
           content {
             ... on Issue {
+              fullDatabaseId
               number
               createdAt
               state
@@ -84,9 +85,11 @@ func NewColumns(planning, ready, queued, implementing, inReview, done, notPlanne
 	return columns, nil
 }
 
+// Adapter reads every issue on the board, whatever its repository, and gives
+// each one the issue's fullDatabaseId as its ticket ID. That number is unique
+// across GitHub and stays the same while the issue exists.
 type Adapter struct {
 	Runner        Runner
-	Repository    string
 	Owner         string
 	ProjectNumber int
 	StatusField   string
@@ -122,7 +125,7 @@ func newIssueState(state string, reason string) (issueState, error) {
 }
 
 type boardIssue struct {
-	number    string
+	ticket    port.TicketRef
 	column    string
 	state     issueState
 	labels    []string
@@ -159,10 +162,11 @@ type boardItemRecord struct {
 		Name string `json:"name"`
 	} `json:"fieldValueByName"`
 	Content struct {
-		Number      int       `json:"number"`
-		CreatedAt   time.Time `json:"createdAt"`
-		State       string    `json:"state"`
-		StateReason string    `json:"stateReason"`
+		DatabaseID  databaseID `json:"fullDatabaseId"`
+		Number      int        `json:"number"`
+		CreatedAt   time.Time  `json:"createdAt"`
+		State       string     `json:"state"`
+		StateReason string     `json:"stateReason"`
 		Repository  struct {
 			NameWithOwner string `json:"nameWithOwner"`
 		} `json:"repository"`
@@ -170,6 +174,28 @@ type boardItemRecord struct {
 			Nodes []labelRecord `json:"nodes"`
 		} `json:"labels"`
 	} `json:"content"`
+}
+
+// databaseID reads a GraphQL BigInt, which GitHub sends as a JSON string, and
+// also accepts a JSON number.
+type databaseID string
+
+func (d *databaseID) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*d = ""
+		return nil
+	}
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*d = databaseID(text)
+		return nil
+	}
+	var number json.Number
+	if err := json.Unmarshal(data, &number); err != nil {
+		return fmt.Errorf("fullDatabaseId %s is neither a string nor a number", data)
+	}
+	*d = databaseID(number.String())
+	return nil
 }
 
 type labelRecord struct {
@@ -183,93 +209,94 @@ type board struct {
 	items     []boardItemRecord
 }
 
-func (a Adapter) ReadyTickets(ctx context.Context, running []string) ([]string, error) {
+func (a Adapter) ReadyTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
 	issues, err := a.boardIssues(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var ready []boardIssue
 	for _, issue := range issues {
-		if issue.state == issueOpen && issue.column == a.Columns.ready && !slices.Contains(running, issue.number) && !a.isFailed(issue.labels) {
+		if issue.state == issueOpen && issue.column == a.Columns.ready && !slices.Contains(running, issue.ticket.ID) && !a.isFailed(issue.labels) {
 			ready = append(ready, issue)
 		}
 	}
 	sort.SliceStable(ready, func(i, j int) bool {
 		return ready[i].createdAt.Before(ready[j].createdAt)
 	})
-	numbers := make([]string, 0, len(ready))
+	tickets := make([]port.TicketRef, 0, len(ready))
 	for _, issue := range ready {
-		numbers = append(numbers, issue.number)
+		tickets = append(tickets, issue.ticket)
 	}
-	return numbers, nil
+	return tickets, nil
 }
 
-func (a Adapter) WaitingTickets(ctx context.Context, running []string) ([]string, error) {
+func (a Adapter) WaitingTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
 	return a.runningInColumns(ctx, running, a.Columns.queued)
 }
 
-func (a Adapter) StartedTickets(ctx context.Context, running []string) ([]string, error) {
+func (a Adapter) StartedTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
 	return a.runningInColumns(ctx, running, a.Columns.implementing, a.Columns.inReview)
 }
 
-func (a Adapter) runningInColumns(ctx context.Context, running []string, columns ...string) ([]string, error) {
+func (a Adapter) runningInColumns(ctx context.Context, running []string, columns ...string) ([]port.TicketRef, error) {
 	issues, err := a.boardIssues(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var found []string
+	var found []port.TicketRef
 	for _, issue := range issues {
-		if slices.Contains(running, issue.number) && slices.Contains(columns, issue.column) {
-			found = append(found, issue.number)
+		if slices.Contains(running, issue.ticket.ID) && slices.Contains(columns, issue.column) {
+			found = append(found, issue.ticket)
 		}
 	}
 	return found, nil
 }
 
-func (a Adapter) WithdrawnTickets(ctx context.Context, running []string) ([]string, error) {
+func (a Adapter) WithdrawnTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
 	issues, err := a.boardIssues(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var withdrawn []string
+	var withdrawn []port.TicketRef
 	for _, issue := range issues {
-		if issue.state == issueOpen && slices.Contains(running, issue.number) && (issue.column == a.Columns.planning || issue.column == a.Columns.notPlanned) {
-			withdrawn = append(withdrawn, issue.number)
+		if issue.state == issueOpen && slices.Contains(running, issue.ticket.ID) && (issue.column == a.Columns.planning || issue.column == a.Columns.notPlanned) {
+			withdrawn = append(withdrawn, issue.ticket)
 		}
 	}
 	return withdrawn, nil
 }
 
-func (a Adapter) NotPlannedTickets(ctx context.Context, running []string) ([]string, error) {
+func (a Adapter) NotPlannedTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
 	issues, err := a.boardIssues(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var notPlanned []string
+	var notPlanned []port.TicketRef
 	for _, issue := range issues {
-		if issue.state == issueClosedAsNotPlanned && slices.Contains(running, issue.number) && !a.isFailed(issue.labels) {
-			notPlanned = append(notPlanned, issue.number)
+		if issue.state == issueClosedAsNotPlanned && slices.Contains(running, issue.ticket.ID) && !a.isFailed(issue.labels) {
+			notPlanned = append(notPlanned, issue.ticket)
 		}
 	}
 	return notPlanned, nil
 }
 
-func (a Adapter) NotPlannedCards(ctx context.Context, running []string) ([]string, error) {
+func (a Adapter) NotPlannedCards(ctx context.Context, running []string) ([]port.TicketRef, error) {
 	issues, err := a.boardIssues(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var notPlanned []string
+	var notPlanned []port.TicketRef
 	for _, issue := range issues {
-		if issue.state == issueClosedAsNotPlanned && !slices.Contains(running, issue.number) && issue.column != a.Columns.done && issue.column != a.Columns.notPlanned {
-			notPlanned = append(notPlanned, issue.number)
+		if issue.state == issueClosedAsNotPlanned && !slices.Contains(running, issue.ticket.ID) && issue.column != a.Columns.done && issue.column != a.Columns.notPlanned {
+			notPlanned = append(notPlanned, issue.ticket)
 		}
 	}
 	return notPlanned, nil
 }
 
-func (a Adapter) HasFailure(ctx context.Context, issue string) (bool, error) {
-	output, err := a.Runner.Output(ctx, command.Command{Name: "gh", Args: []string{"issue", "view", issue, "--repo", a.Repository, "--json", "labels"}})
+func (a Adapter) HasFailure(ctx context.Context, ticket port.TicketRef) (bool, error) {
+	issue := issueName(ticket)
+	output, err := a.Runner.Output(ctx, command.Command{Name: "gh", Args: issueArgs(ticket, "view", "--json", "labels")})
 	if err != nil {
 		return false, fmt.Errorf("view issue %s: %w", issue, err)
 	}
@@ -282,45 +309,55 @@ func (a Adapter) HasFailure(ctx context.Context, issue string) (bool, error) {
 	return a.isFailed(labelNames(record.Labels)), nil
 }
 
-func (a Adapter) MarkQueued(ctx context.Context, issue string) error {
-	return a.moveCard(ctx, issue, a.Columns.queued)
+func (a Adapter) MarkQueued(ctx context.Context, ticket port.TicketRef) error {
+	return a.moveCard(ctx, ticket, a.Columns.queued)
 }
 
-func (a Adapter) MarkImplementing(ctx context.Context, issue string) error {
-	return a.moveCard(ctx, issue, a.Columns.implementing)
+func (a Adapter) MarkImplementing(ctx context.Context, ticket port.TicketRef) error {
+	return a.moveCard(ctx, ticket, a.Columns.implementing)
 }
 
-func (a Adapter) MarkInReview(ctx context.Context, issue string) error {
-	return a.moveCard(ctx, issue, a.Columns.inReview)
+func (a Adapter) MarkInReview(ctx context.Context, ticket port.TicketRef) error {
+	return a.moveCard(ctx, ticket, a.Columns.inReview)
 }
 
-func (a Adapter) MarkDone(ctx context.Context, issue string) error {
-	return a.moveCard(ctx, issue, a.Columns.done)
+func (a Adapter) MarkDone(ctx context.Context, ticket port.TicketRef) error {
+	return a.moveCard(ctx, ticket, a.Columns.done)
 }
 
-func (a Adapter) MarkNotPlanned(ctx context.Context, issue string) error {
-	return a.moveCard(ctx, issue, a.Columns.notPlanned)
+func (a Adapter) MarkNotPlanned(ctx context.Context, ticket port.TicketRef) error {
+	return a.moveCard(ctx, ticket, a.Columns.notPlanned)
 }
 
-func (a Adapter) ReportFailure(ctx context.Context, issue string, message string) error {
+func (a Adapter) ReportFailure(ctx context.Context, ticket port.TicketRef, message string) error {
+	issue := issueName(ticket)
 	read, err := a.readBoard(ctx)
 	if err != nil {
 		return err
 	}
-	item, found := read.item(issue)
+	item, found := read.item(ticket)
 	if !found {
 		return fmt.Errorf("report the failure of issue %s: the issue is not on project %s/%d", issue, a.Owner, a.ProjectNumber)
 	}
-	if _, err := a.Runner.Output(ctx, command.Command{Name: "gh", Args: []string{"issue", "edit", issue, "--repo", a.Repository, "--add-label", a.FailureLabel}}); err != nil {
+	if _, err := a.Runner.Output(ctx, command.Command{Name: "gh", Args: issueArgs(ticket, "edit", "--add-label", a.FailureLabel)}); err != nil {
 		return fmt.Errorf("label issue %s as %s: %w", issue, a.FailureLabel, err)
 	}
 	body := fmt.Sprintf("paracell factory stopped this ticket at %s.\n\n```\n%s\n```\n\n"+
 		"Fix the issue and remove the `%s` label. The factory then tries again.",
 		item.column(), message, a.FailureLabel)
-	if _, err := a.Runner.Output(ctx, command.Command{Name: "gh", Args: []string{"issue", "comment", issue, "--repo", a.Repository, "--body-file", "-"}, Stdin: body}); err != nil {
+	if _, err := a.Runner.Output(ctx, command.Command{Name: "gh", Args: issueArgs(ticket, "comment", "--body-file", "-"), Stdin: body}); err != nil {
 		return fmt.Errorf("comment on issue %s: %w", issue, err)
 	}
 	return nil
+}
+
+// issueArgs returns the arguments of gh issue <verb> for the ticket's issue.
+func issueArgs(ticket port.TicketRef, verb string, rest ...string) []string {
+	return append([]string{"issue", verb, strconv.Itoa(ticket.Number), "--repo", ticket.Repository}, rest...)
+}
+
+func issueName(ticket port.TicketRef) string {
+	return fmt.Sprintf("%s#%d", ticket.Repository, ticket.Number)
 }
 
 func (a Adapter) isFailed(labels []string) bool {
@@ -336,14 +373,14 @@ func (a Adapter) boardIssues(ctx context.Context) ([]boardIssue, error) {
 	for _, item := range read.items {
 		issue, err := item.issue()
 		if err != nil {
-			return nil, fmt.Errorf("read issue %d on project %s/%d: %w", item.Content.Number, a.Owner, a.ProjectNumber, err)
+			return nil, fmt.Errorf("read issue %s#%d on project %s/%d: %w", item.Content.Repository.NameWithOwner, item.Content.Number, a.Owner, a.ProjectNumber, err)
 		}
 		issues = append(issues, issue)
 	}
 	return issues, nil
 }
 
-func (a Adapter) moveCard(ctx context.Context, issue string, column string) error {
+func (a Adapter) moveCard(ctx context.Context, ticket port.TicketRef, column string) error {
 	read, err := a.readBoard(ctx)
 	if err != nil {
 		return err
@@ -352,9 +389,9 @@ func (a Adapter) moveCard(ctx context.Context, issue string, column string) erro
 	if !ok {
 		return fmt.Errorf("field %s of project %s/%d has no option %q", a.StatusField, a.Owner, a.ProjectNumber, column)
 	}
-	item, found := read.item(issue)
+	item, found := read.item(ticket)
 	if !found {
-		return fmt.Errorf("the issue is not on project %s/%d", a.Owner, a.ProjectNumber)
+		return fmt.Errorf("the issue %s (ticket %s) is not on project %s/%d", issueName(ticket), ticket.ID, a.Owner, a.ProjectNumber)
 	}
 	if item.column() == column {
 		return nil
@@ -387,7 +424,7 @@ func (a Adapter) readBoard(ctx context.Context) (board, error) {
 			read.options[option.Name] = option.ID
 		}
 		for _, item := range project.Items.Nodes {
-			if item.Content.Number != 0 && strings.EqualFold(item.Content.Repository.NameWithOwner, a.Repository) {
+			if item.Content.Number != 0 {
 				read.items = append(read.items, item)
 			}
 		}
@@ -414,9 +451,9 @@ func (a Adapter) readBoardPage(ctx context.Context, cursor string) (boardRespons
 	return page, nil
 }
 
-func (b board) item(issue string) (boardItemRecord, bool) {
+func (b board) item(ticket port.TicketRef) (boardItemRecord, bool) {
 	for _, item := range b.items {
-		if strconv.Itoa(item.Content.Number) == issue {
+		if string(item.Content.DatabaseID) == ticket.ID {
 			return item, true
 		}
 	}
@@ -435,8 +472,12 @@ func (r boardItemRecord) issue() (boardIssue, error) {
 	if err != nil {
 		return boardIssue{}, err
 	}
+	ticket, err := port.NewTicketRef(string(r.Content.DatabaseID), r.Content.Repository.NameWithOwner, r.Content.Number)
+	if err != nil {
+		return boardIssue{}, err
+	}
 	return boardIssue{
-		number:    strconv.Itoa(r.Content.Number),
+		ticket:    ticket,
 		column:    r.column(),
 		state:     state,
 		labels:    labelNames(r.Content.Labels.Nodes),

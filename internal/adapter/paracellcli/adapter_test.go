@@ -10,7 +10,12 @@ import (
 	"testing"
 
 	"github.com/hgsg11/paracell-factory/internal/adapter/command"
+	"github.com/hgsg11/paracell-factory/internal/domain/port"
 )
+
+// ticket has an ID that differs from its issue number, so that a test sees
+// which one reaches paracell.
+var ticket = port.TicketRef{ID: "3007", Repository: "o/app", Number: 7}
 
 type fakeRunner struct {
 	err      error
@@ -22,16 +27,16 @@ func (r *fakeRunner) Output(_ context.Context, cmd command.Command) (string, err
 	return "", r.err
 }
 
-func TestAdapter_AC5_各メソッドはプロジェクトのルートで表のparacellコマンドを呼ぶ(t *testing.T) {
+func TestAdapter_AC5_各メソッドはプロジェクトのルートでチケットのIDだけを渡してparacellコマンドを呼ぶ(t *testing.T) {
 	cases := []struct {
 		name string
 		call func(Adapter) error
 		args []string
 	}{
-		{"StartTicket", func(a Adapter) error { return a.StartTicket(context.Background(), "7") }, []string{"start", "7", "--headless"}},
-		{"FinishTicket", func(a Adapter) error { return a.FinishTicket(context.Background(), "7") }, []string{"done", "7"}},
-		{"AbandonTicket", func(a Adapter) error { return a.AbandonTicket(context.Background(), "7") }, []string{"abandon", "7"}},
-		{"DropTicket", func(a Adapter) error { return a.DropTicket(context.Background(), "7") }, []string{"dequeue", "7"}},
+		{"StartTicket", func(a Adapter) error { return a.StartTicket(context.Background(), ticket) }, []string{"start", "3007", "--headless"}},
+		{"FinishTicket", func(a Adapter) error { return a.FinishTicket(context.Background(), ticket) }, []string{"done", "3007"}},
+		{"AbandonTicket", func(a Adapter) error { return a.AbandonTicket(context.Background(), ticket) }, []string{"abandon", "3007"}},
+		{"DropTicket", func(a Adapter) error { return a.DropTicket(context.Background(), ticket) }, []string{"dequeue", "3007"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -60,10 +65,10 @@ func TestAdapter_AC5_終了コードが0以外なら標準エラーの内容を�
 		call    func(Adapter) error
 		command string
 	}{
-		{"StartTicket", func(a Adapter) error { return a.StartTicket(context.Background(), "7") }, "start issue 7"},
-		{"FinishTicket", func(a Adapter) error { return a.FinishTicket(context.Background(), "7") }, "finish issue 7"},
-		{"AbandonTicket", func(a Adapter) error { return a.AbandonTicket(context.Background(), "7") }, "abandon issue 7"},
-		{"DropTicket", func(a Adapter) error { return a.DropTicket(context.Background(), "7") }, "dequeue issue 7"},
+		{"StartTicket", func(a Adapter) error { return a.StartTicket(context.Background(), ticket) }, "start ticket 3007"},
+		{"FinishTicket", func(a Adapter) error { return a.FinishTicket(context.Background(), ticket) }, "finish ticket 3007"},
+		{"AbandonTicket", func(a Adapter) error { return a.AbandonTicket(context.Background(), ticket) }, "abandon ticket 3007"},
+		{"DropTicket", func(a Adapter) error { return a.DropTicket(context.Background(), ticket) }, "dequeue ticket 3007"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,12 +93,12 @@ func TestAdapter_AC5_実際のコマンドが失敗したら標準エラーの�
 	t.Setenv("PATH", bin)
 	adapter := Adapter{Runner: command.ExecRunner{}, Root: t.TempDir()}
 
-	err := adapter.AbandonTicket(context.Background(), "7")
+	err := adapter.AbandonTicket(context.Background(), ticket)
 
 	if err == nil || !strings.Contains(err.Error(), "issues 40 modify the files it creates") {
 		t.Fatalf("AbandonTicket error = %v, want the standard error of paracell", err)
 	}
-	if got := strings.Count(err.Error(), "paracell abandon 7"); got != 1 {
+	if got := strings.Count(err.Error(), "paracell abandon 3007"); got != 1 {
 		t.Fatalf("AbandonTicket error = %v, want the command line once, got %d times", err, got)
 	}
 }
@@ -102,10 +107,10 @@ func TestAdapter_AC5_TicketWorkdirはコマンドを呼ばずにセルのディ�
 	runner := &fakeRunner{}
 	adapter := Adapter{Runner: runner, Root: "/project"}
 
-	workdir := adapter.TicketWorkdir("7")
+	workdir := adapter.TicketWorkdir(ticket)
 
-	if workdir != filepath.Join("/project", ".paracell", "cells", "7") {
-		t.Fatalf("TicketWorkdir = %q, want /project/.paracell/cells/7", workdir)
+	if workdir != filepath.Join("/project", ".paracell", "cells", "3007") {
+		t.Fatalf("TicketWorkdir = %q, want /project/.paracell/cells/3007", workdir)
 	}
 	if len(runner.commands) != 0 {
 		t.Fatalf("commands = %+v, want none", runner.commands)
