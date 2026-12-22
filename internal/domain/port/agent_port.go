@@ -8,7 +8,6 @@ import (
 type AgentPort interface {
 	QueueTicket(ctx context.Context, request QueueRequest) (QueueReport, error)
 	Implement(ctx context.Context, request ImplementRequest) error
-	Resume(ctx context.Context, request ResumeRequest) error
 }
 
 type QueueResult string
@@ -39,17 +38,8 @@ type QueueReport struct {
 }
 
 type ImplementRequest struct {
-	Workdir   string
-	Ticket    TicketRef
-	Model     string
-	SessionID string
-	Attempt   int32
-}
-
-type ResumeRequest struct {
-	Workdir      string
-	Ticket       TicketRef
-	Model        string
-	SessionID    string
-	Instructions []string
+	Workdir string
+	Ticket  TicketRef
+	Model   string
+	Attempt int32
 }

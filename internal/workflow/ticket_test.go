@@ -60,7 +60,7 @@ func TestTicket_AC4_正常に進むとMarkQueuedからMarkDoneまでをこの順
 		t.Fatalf("implement calls = %+v, want 1", fakes.agent.implements)
 	}
 	request := fakes.agent.implements[0]
-	if request.Workdir != "/project/.paracell/cells/31" || request.Ticket != ref("31") || request.Model != "opus" || request.SessionID == "" {
+	if request.Workdir != "/project/.paracell/cells/31" || request.Ticket != ref("31") || request.Model != "opus" {
 		t.Fatalf("implement request = %+v", request)
 	}
 	if !slices.Equal(fakes.paracell.finished, []string{"31"}) {
@@ -206,43 +206,15 @@ func TestTicket_AC4_InReviewでPRがOPENのままポーリングを何回過ぎ�
 	env.ExecuteWorkflow(factoryworkflow.TicketWorkflowName, enqueuedEvent("35"))
 
 	requireCompleted(t, env)
-	if len(fakes.agent.resumes) != 0 {
-		t.Fatalf("resume calls = %+v, want none while the pull request stays OPEN", fakes.agent.resumes)
+	if len(fakes.agent.implements) != 1 {
+		t.Fatalf("implement calls = %+v, want the agent not run again while the pull request stays OPEN", fakes.agent.implements)
 	}
 	if fakes.codeReview.stateCalls != 4 || !slices.Equal(fakes.paracell.finished, []string{"35"}) {
 		t.Fatalf("state calls = %d, finished = %v; want 4 polls and issue o/app#35 (ticket 35) finished", fakes.codeReview.stateCalls, fakes.paracell.finished)
 	}
 }
 
-func TestTicket_AC4_実装中の指示は実行中のagentをキャンセルし指示を足してresumeする(t *testing.T) {
-	fakes := newFakes()
-	openPullRequest(fakes)
-	fakes.codeReview.states = []port.PullRequestState{port.PullRequestMerged}
-	env := newEnvironment(t, testSettings(), fakes)
-	signalStarted(env, "36")
-	canceled := false
-	fakes.agent.onImplement = func(ctx context.Context) error {
-		env.SignalWorkflow(factoryworkflow.SignalInstruct, "use the existing helper")
-		<-ctx.Done()
-		canceled = true
-		return ctx.Err()
-	}
-
-	env.ExecuteWorkflow(factoryworkflow.TicketWorkflowName, enqueuedEvent("36"))
-
-	requireCompleted(t, env)
-	if !canceled {
-		t.Fatal("the running agent was not canceled")
-	}
-	if len(fakes.agent.resumes) != 1 || !slices.Equal(fakes.agent.resumes[0].Instructions, []string{"use the existing helper"}) {
-		t.Fatalf("resume calls = %+v, want one with the instruction", fakes.agent.resumes)
-	}
-	if len(fakes.tracker.reported()) != 0 || !slices.Equal(fakes.paracell.finished, []string{"36"}) {
-		t.Fatalf("failures = %+v, finished = %v; an interrupt is not a failure", fakes.tracker.reported(), fakes.paracell.finished)
-	}
-}
-
-func TestTicket_AC4_agentの失敗はactivityのリトライで同じセッションを続け人に渡さない(t *testing.T) {
+func TestTicket_AC4_agentの失敗はactivityのリトライで続け人に渡さない(t *testing.T) {
 	fakes := newFakes()
 	openPullRequest(fakes)
 	fakes.codeReview.states = []port.PullRequestState{port.PullRequestMerged}
@@ -255,13 +227,10 @@ func TestTicket_AC4_agentの失敗はactivityのリトライで同じセッシ�
 	requireCompleted(t, env)
 	var attempts []int32
 	for _, request := range fakes.agent.implements {
-		if request.SessionID != fakes.agent.implements[0].SessionID {
-			t.Fatalf("implement requests = %+v, want one session", fakes.agent.implements)
-		}
 		attempts = append(attempts, request.Attempt)
 	}
-	if want := []int32{1, 2, 3}; !slices.Equal(attempts, want) || len(fakes.agent.resumes) != 0 {
-		t.Fatalf("implement attempts = %v, resume calls = %d; want %v by the activity retry and no resume", attempts, len(fakes.agent.resumes), want)
+	if want := []int32{1, 2, 3}; !slices.Equal(attempts, want) {
+		t.Fatalf("implement attempts = %v, want %v by the activity retry", attempts, want)
 	}
 	if len(fakes.tracker.reported()) != 0 || !slices.Equal(fakes.paracell.finished, []string{"37"}) {
 		t.Fatalf("failures = %+v, finished = %v; want no report and issue o/app#37 (ticket 37) finished", fakes.tracker.reported(), fakes.paracell.finished)
@@ -282,8 +251,8 @@ func TestTicket_AC4_agentがリトライでも失敗し続けたらworkflowを�
 	if err := env.GetWorkflowError(); err == nil || !strings.Contains(err.Error(), "agent for issue o/app#47 (ticket 47)") {
 		t.Fatalf("workflow error = %v, want the agent error", err)
 	}
-	if len(fakes.agent.implements) != 3 || len(fakes.agent.resumes) != 0 {
-		t.Fatalf("implement calls = %d, resume calls = %d; want only the 3 attempts of the retry policy", len(fakes.agent.implements), len(fakes.agent.resumes))
+	if len(fakes.agent.implements) != 3 {
+		t.Fatalf("implement calls = %d, want only the 3 attempts of the retry policy", len(fakes.agent.implements))
 	}
 	if len(fakes.tracker.reported()) != 0 {
 		t.Fatalf("failures = %+v, want no report", fakes.tracker.reported())
@@ -485,32 +454,6 @@ func TestTicket_AC4_ReportFailureに失敗したらworkflowをエラーにする
 	}
 }
 
-func TestTicket_AC4_レビュー待ち中の指示はすぐresumeでagentに渡す(t *testing.T) {
-	fakes := newFakes()
-	openPullRequest(fakes)
-	fakes.codeReview.states = []port.PullRequestState{port.PullRequestMerged}
-	env := newEnvironment(t, testSettings(), fakes)
-	signalStarted(env, "53")
-	env.RegisterDelayedCallback(func() {
-		env.SignalWorkflow(factoryworkflow.SignalInstruct, "split the commit")
-	}, 2*time.Minute)
-
-	env.ExecuteWorkflow(factoryworkflow.TicketWorkflowName, enqueuedEvent("53"))
-
-	requireCompleted(t, env)
-	if len(fakes.agent.resumes) != 1 {
-		t.Fatalf("resume calls = %+v, want 1", fakes.agent.resumes)
-	}
-	resumed := fakes.agent.resumes[0]
-	want := port.ResumeRequest{Workdir: "/project/.paracell/cells/53", Ticket: ref("53"), Model: "opus", SessionID: fakes.agent.implements[0].SessionID, Instructions: []string{"split the commit"}}
-	if resumed.Workdir != want.Workdir || resumed.Ticket != want.Ticket || resumed.Model != want.Model || resumed.SessionID != want.SessionID || !slices.Equal(resumed.Instructions, want.Instructions) {
-		t.Fatalf("resume request = %+v, want %+v", resumed, want)
-	}
-	if fakes.codeReview.stateCalls != 1 || !slices.Equal(fakes.paracell.finished, []string{"53"}) {
-		t.Fatalf("state calls = %d, finished = %v; want the resume before the first poll and issue o/app#53 (ticket 53) finished", fakes.codeReview.stateCalls, fakes.paracell.finished)
-	}
-}
-
 func TestTicket_AC4_Implementingでnot_plannedを受けたら動いているagentを止めてabandonしMarkNotPlannedを呼ぶ(t *testing.T) {
 	fakes := newFakes()
 	openPullRequest(fakes)
@@ -532,8 +475,8 @@ func TestTicket_AC4_Implementingでnot_plannedを受けたら動いているagen
 	if !slices.Contains(canceled, "Implement") {
 		t.Fatalf("canceled activities = %v, want the running Implement agent canceled", canceled)
 	}
-	if len(fakes.agent.resumes) != 0 {
-		t.Fatalf("resume calls = %d, want the agent not resumed", len(fakes.agent.resumes))
+	if len(fakes.agent.implements) != 1 {
+		t.Fatalf("implement calls = %d, want the agent not restarted", len(fakes.agent.implements))
 	}
 	if !slices.Equal(fakes.paracell.abandoned, []string{"61"}) {
 		t.Fatalf("abandoned = %v, want issue o/app#61 (ticket 61) abandoned", fakes.paracell.abandoned)
@@ -588,8 +531,8 @@ func TestTicket_AC7_Implementingでnot_plannedの中止に失敗したらagent�
 	if want := []failureReport{{issue: "63", message: "issues 40 modify the files it creates"}}; !slices.Equal(fakes.tracker.reported(), want) {
 		t.Fatalf("failures = %+v, want %+v", fakes.tracker.reported(), want)
 	}
-	if len(fakes.agent.implements) != 1 || len(fakes.agent.resumes) != 0 {
-		t.Fatalf("implement calls = %d, resume calls = %d; want the agent not restarted", len(fakes.agent.implements), len(fakes.agent.resumes))
+	if len(fakes.agent.implements) != 1 {
+		t.Fatalf("implement calls = %d, want the agent not restarted", len(fakes.agent.implements))
 	}
 	if len(fakes.paracell.abandoned) != 2 {
 		t.Fatalf("abandon calls = %v, want a retry after the label was removed", fakes.paracell.abandoned)

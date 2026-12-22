@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/hgsg11/paracell-factory/internal/adapter/command"
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
 )
@@ -41,16 +42,16 @@ func TestQueueTicket_AC1_プロジェクトルートでPARACELL_CELLを外して
 	}
 }
 
-func TestImplement_AC1_セッションIDとモデルを渡してworktreeで動かす(t *testing.T) {
+func TestImplement_AC1_チケットIDから決まるセッションIDとモデルを渡してworktreeで動かす(t *testing.T) {
 	runner := &recordingRunner{}
 
-	err := Adapter{Runner: runner}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12, Model: "opus", SessionID: "s-1"})
+	err := Adapter{Runner: runner}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12, Model: "opus"})
 
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := runner.commands[0]
-	if cmd.Dir != "/cells/12" || !slices.Equal(cmd.Args[2:], []string{"--session-id", "s-1", "--model", "opus"}) {
+	if cmd.Dir != "/cells/12" || !slices.Equal(cmd.Args[2:], []string{"--session-id", SessionID(ticket12), "--model", "opus"}) {
 		t.Fatalf("command = %+v", cmd)
 	}
 }
@@ -58,46 +59,23 @@ func TestImplement_AC1_セッションIDとモデルを渡してworktreeで動�
 func TestImplement_AC1_activityのリトライでは同じセッションをresumeする(t *testing.T) {
 	runner := &recordingRunner{}
 
-	err := Adapter{Runner: runner}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12, SessionID: "s-1", Attempt: 2})
+	err := Adapter{Runner: runner}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12, Attempt: 2})
 
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := runner.commands[0]
-	if !slices.Equal(cmd.Args[2:], []string{"--resume", "s-1"}) || !strings.Contains(cmd.Args[1], "development ticket 3012") {
+	if !slices.Equal(cmd.Args[2:], []string{"--resume", SessionID(ticket12)}) || !strings.Contains(cmd.Args[1], "development ticket 3012") {
 		t.Fatalf("command = %+v", cmd)
 	}
 }
 
-func TestResume_AC1_指示を足してresumeする(t *testing.T) {
-	runner := &recordingRunner{}
-
-	err := Adapter{Runner: runner}.Resume(context.Background(), port.ResumeRequest{
-		Workdir: "/cells/12", Ticket: ticket12, Model: "opus", SessionID: "s-1",
-		Instructions: []string{"use the helper"},
-	})
-
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := runner.commands[0]
-	if cmd.Dir != "/cells/12" || !slices.Equal(cmd.Args[2:], []string{"--resume", "s-1", "--model", "opus"}) || !strings.Contains(cmd.Args[1], "use the helper") || !strings.Contains(cmd.Args[1], "verify, commit, and push to the pull request") {
-		t.Fatalf("command = %+v", cmd)
-	}
-}
-
-func TestAdapter_AC1_ImplementとResumeのプロンプトにマーカーもフィードバックの節もない(t *testing.T) {
+func TestAdapter_AC1_Implementのプロンプトにマーカーもフィードバックの節もない(t *testing.T) {
 	runner := &recordingRunner{}
 	adapter := Adapter{Runner: runner}
 
-	implementErr := adapter.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12, SessionID: "s-1"})
-	resumeErr := adapter.Resume(context.Background(), port.ResumeRequest{Workdir: "/cells/12", Ticket: ticket12, SessionID: "s-1", Instructions: []string{"use the helper"}})
-
-	if implementErr != nil || resumeErr != nil {
-		t.Fatalf("Implement = %v, Resume = %v", implementErr, resumeErr)
-	}
-	if len(runner.commands) != 2 {
-		t.Fatalf("commands = %d, want Implement and Resume", len(runner.commands))
+	if err := adapter.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12}); err != nil {
+		t.Fatal(err)
 	}
 	for _, cmd := range runner.commands {
 		prompt := cmd.Args[1]
@@ -110,12 +88,12 @@ func TestAdapter_AC1_ImplementとResumeのプロンプトにマーカーもフ�
 func TestImplement_AC1_モデルが空ならmodelを付けない(t *testing.T) {
 	runner := &recordingRunner{}
 
-	err := Adapter{Runner: runner}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12, SessionID: "s-1"})
+	err := Adapter{Runner: runner}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12})
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := runner.commands[0].Args[2:]; !slices.Equal(got, []string{"--session-id", "s-1"}) {
+	if got := runner.commands[0].Args[2:]; !slices.Equal(got, []string{"--session-id", SessionID(ticket12)}) {
 		t.Fatalf("args = %v, want no --model", got)
 	}
 }
@@ -129,7 +107,6 @@ func TestAdapter_AC1_claudeの失敗をissue付きで返す(t *testing.T) {
 			return err
 		},
 		"Implement": func() error { return adapter.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12}) },
-		"Resume":    func() error { return adapter.Resume(context.Background(), port.ResumeRequest{Ticket: ticket12}) },
 	}
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
@@ -218,26 +195,30 @@ func TestQueueTicket_AC1_動いているチケットがなければ対応表に�
 	}
 }
 
-func TestImplementとResume_AC1_issueを読みPRの本文でissueを参照するよう指示する(t *testing.T) {
+func TestImplement_AC1_issueを読みPRの本文でissueを参照するよう指示する(t *testing.T) {
 	runner := &recordingRunner{}
-	adapter := Adapter{Runner: runner}
 
-	if err := adapter.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/3012", Ticket: ticket12, SessionID: "s-1"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := adapter.Resume(context.Background(), port.ResumeRequest{Workdir: "/cells/3012", Ticket: ticket12, SessionID: "s-1"}); err != nil {
+	if err := (Adapter{Runner: runner}).Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/3012", Ticket: ticket12}); err != nil {
 		t.Fatal(err)
 	}
 
-	implement, resume := runner.commands[0].Args[1], runner.commands[1].Args[1]
+	implement := runner.commands[0].Args[1]
 	for _, part := range []string{"development ticket 3012", "paracell-implement", "gh issue view 12 --repo o/app", "o/app#12, in the body of the pull request"} {
 		if !strings.Contains(implement, part) {
 			t.Errorf("implement prompt does not contain %q:\n%s", part, implement)
 		}
 	}
-	for _, part := range []string{"development ticket 3012", "gh issue view 12 --repo o/app"} {
-		if !strings.Contains(resume, part) {
-			t.Errorf("resume prompt does not contain %q:\n%s", part, resume)
-		}
+}
+
+func TestSessionID_AC1_同じチケットIDなら同じUUIDで違うチケットIDなら違うUUIDになる(t *testing.T) {
+	other := port.TicketRef{ID: "3013", Repository: "o/app", Number: 12}
+
+	first, again, different := SessionID(ticket12), SessionID(ticket12), SessionID(other)
+
+	if first != again || first == different {
+		t.Fatalf("SessionID = %q, %q, %q", first, again, different)
+	}
+	if _, err := uuid.Parse(first); err != nil {
+		t.Fatalf("SessionID %q is not a UUID: %v", first, err)
 	}
 }

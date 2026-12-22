@@ -30,8 +30,6 @@ func (a heartbeatWaitingAgent) Implement(context.Context, port.ImplementRequest)
 	return a.wait()
 }
 
-func (a heartbeatWaitingAgent) Resume(context.Context, port.ResumeRequest) error { return a.wait() }
-
 func (a heartbeatWaitingAgent) wait() error {
 	select {
 	case <-a.heartbeat:
@@ -60,7 +58,6 @@ func TestActivities_AC3_agentの実行中はheartbeatを記録する(t *testing.
 	}{
 		{"QueueTicket", func(a *Activities) any { return a.QueueTicket }, port.QueueRequest{Ticket: testTicket}},
 		{"Implement", func(a *Activities) any { return a.Implement }, port.ImplementRequest{Ticket: testTicket}},
-		{"Resume", func(a *Activities) any { return a.Resume }, port.ResumeRequest{Ticket: testTicket}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,12 +119,12 @@ func TestActivities_AC1_Implementはactivityの試行回数をagentに渡す(t *
 	activities := &Activities{Agent: agent, HeartbeatInterval: time.Hour}
 	env.RegisterActivity(activities)
 
-	_, err := env.ExecuteActivity(activities.Implement, port.ImplementRequest{Ticket: testTicket, SessionID: "s-1"})
+	_, err := env.ExecuteActivity(activities.Implement, port.ImplementRequest{Ticket: testTicket})
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(agent.implements) != 1 || agent.implements[0].Attempt != 1 || agent.implements[0].SessionID != "s-1" {
+	if len(agent.implements) != 1 || agent.implements[0].Attempt != 1 {
 		t.Fatalf("implements = %+v, want one request with attempt 1", agent.implements)
 	}
 }

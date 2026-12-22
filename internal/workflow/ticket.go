@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
 	"github.com/hgsg11/paracell-factory/internal/workflow/event"
 	"go.temporal.io/sdk/temporal"
@@ -15,14 +14,9 @@ import (
 type ticketRun struct {
 	settings         Settings
 	ticket           port.TicketRef
-	workdir          string
-	sessionID        string
-	resumable        bool
 	pullRequest      port.PullRequestLookup
 	abandonRequested bool
-	instructions     []string
 	started          workflow.ReceiveChannel
-	instruct         workflow.ReceiveChannel
 	withdraw         workflow.ReceiveChannel
 	notPlanned       workflow.ReceiveChannel
 }
@@ -36,12 +30,8 @@ func (w Workflows) Ticket(ctx workflow.Context, start event.Event) error {
 		settings:   w.Settings,
 		ticket:     ticket,
 		started:    workflow.GetSignalChannel(ctx, EventTicketStarted),
-		instruct:   workflow.GetSignalChannel(ctx, SignalInstruct),
 		withdraw:   workflow.GetSignalChannel(ctx, SignalWithdraw),
 		notPlanned: workflow.GetSignalChannel(ctx, SignalNotPlanned),
-	}
-	if err := workflow.SideEffect(ctx, func(workflow.Context) any { return uuid.NewString() }).Get(&run.sessionID); err != nil {
-		return err
 	}
 	if err := run.mark(ctx, activities.MarkQueued, "queued"); err != nil {
 		return err
@@ -111,19 +101,37 @@ func (r *ticketRun) drop(ctx workflow.Context) error {
 	return nil
 }
 
+// implement runs the implement workflow of the ticket and moves the card to
+// in review once it returns the pull request. A not-planned signal cancels it
+// and asks for an abandon.
 func (r *ticketRun) implement(ctx workflow.Context) error {
-	if err := workflow.ExecuteActivity(portContext(ctx), activities.TicketWorkdir, r.ticket).Get(ctx, &r.workdir); err != nil {
-		return fmt.Errorf("find the cell of %s: %w", describe(r.ticket), err)
-	}
-	if err := r.runAgent(ctx); err != nil || r.abandonRequested {
-		return err
-	}
+	childCtx, cancelChild := workflow.WithCancel(ctx)
+	defer cancelChild()
+	childCtx = workflow.WithChildOptions(childCtx, workflow.ChildWorkflowOptions{
+		WorkflowID:          ImplementWorkflowID(r.ticket.ID),
+		WaitForCancellation: true,
+	})
+	child := workflow.ExecuteChildWorkflow(childCtx, ImplementWorkflowName, r.ticket)
 	var lookup port.PullRequestLookup
-	if err := workflow.ExecuteActivity(portContext(ctx), activities.FindPullRequest, r.workdir).Get(ctx, &lookup); err != nil {
-		return fmt.Errorf("find the pull request of %s: %w", describe(r.ticket), err)
+	var childErr error
+	selector := workflow.NewSelector(ctx)
+	selector.AddFuture(child, func(done workflow.Future) {
+		childErr = done.Get(ctx, &lookup)
+	})
+	selector.AddReceive(r.notPlanned, func(channel workflow.ReceiveChannel, _ bool) {
+		channel.Receive(ctx, nil)
+		r.abandonRequested = true
+		cancelChild()
+	})
+	selector.Select(ctx)
+	if r.abandonRequested {
+		// Wait until the agent has stopped; the abandon follows whatever the
+		// canceled workflow ended with.
+		_ = child.Get(ctx, nil)
+		return nil
 	}
-	if !lookup.Found {
-		return fmt.Errorf("%s: the agent finished without opening a pull request", describe(r.ticket))
+	if childErr != nil {
+		return fmt.Errorf("implement %s: %w", describe(r.ticket), childErr)
 	}
 	r.pullRequest = lookup
 	return r.mark(ctx, activities.MarkInReview, "in review")
@@ -131,15 +139,9 @@ func (r *ticketRun) implement(ctx workflow.Context) error {
 
 func (r *ticketRun) review(ctx workflow.Context) error {
 	for !r.abandonRequested {
-		instructed := r.waitForPoll(ctx)
+		r.waitForPoll(ctx)
 		if r.abandonRequested {
 			return nil
-		}
-		if instructed {
-			if err := r.runAgent(ctx); err != nil {
-				return err
-			}
-			continue
 		}
 		var state port.PullRequestState
 		if err := workflow.ExecuteActivity(portContext(ctx), activities.PullRequestState, r.pullRequest.Repository, r.pullRequest.Number).Get(ctx, &state); err != nil {
@@ -155,22 +157,16 @@ func (r *ticketRun) review(ctx workflow.Context) error {
 	return nil
 }
 
-func (r *ticketRun) waitForPoll(ctx workflow.Context) bool {
+func (r *ticketRun) waitForPoll(ctx workflow.Context) {
 	timerCtx, cancelTimer := workflow.WithCancel(ctx)
 	defer cancelTimer()
-	instructed := false
 	selector := workflow.NewSelector(ctx)
 	selector.AddFuture(workflow.NewTimer(timerCtx, r.settings.ReviewPollInterval), func(workflow.Future) {})
-	selector.AddReceive(r.instruct, func(channel workflow.ReceiveChannel, _ bool) {
-		r.receiveInstruction(ctx, channel)
-		instructed = true
-	})
 	selector.AddReceive(r.notPlanned, func(channel workflow.ReceiveChannel, _ bool) {
 		channel.Receive(ctx, nil)
 		r.abandonRequested = true
 	})
 	selector.Select(ctx)
-	return instructed
 }
 
 func (r *ticketRun) complete(ctx workflow.Context) error {
@@ -208,65 +204,6 @@ func (r *ticketRun) waitForFailureCleared(ctx workflow.Context) error {
 			return nil
 		}
 	}
-}
-
-func (r *ticketRun) runAgent(ctx workflow.Context) error {
-	for {
-		agentCtx, cancelAgent := workflow.WithCancel(ctx)
-		future := r.startAgent(agentCtx)
-		r.resumable = true
-		interrupted := false
-		var agentErr error
-		selector := workflow.NewSelector(ctx)
-		selector.AddFuture(future, func(done workflow.Future) {
-			agentErr = done.Get(ctx, nil)
-		})
-		selector.AddReceive(r.instruct, func(channel workflow.ReceiveChannel, _ bool) {
-			r.receiveInstruction(ctx, channel)
-			interrupted = true
-			cancelAgent()
-		})
-		selector.AddReceive(r.notPlanned, func(channel workflow.ReceiveChannel, _ bool) {
-			channel.Receive(ctx, nil)
-			r.abandonRequested = true
-			interrupted = true
-			cancelAgent()
-		})
-		selector.Select(ctx)
-		cancelAgent()
-		if interrupted {
-			agentErr = future.Get(ctx, nil)
-			if r.abandonRequested {
-				return nil
-			}
-			if agentErr == nil || temporal.IsCanceledError(agentErr) {
-				continue
-			}
-		}
-		if agentErr != nil {
-			return fmt.Errorf("agent for %s: %w", describe(r.ticket), agentErr)
-		}
-		r.instructions = nil
-		return nil
-	}
-}
-
-func (r *ticketRun) startAgent(ctx workflow.Context) workflow.Future {
-	if !r.resumable {
-		return workflow.ExecuteActivity(agentContext(ctx), activities.Implement, port.ImplementRequest{
-			Workdir: r.workdir, Ticket: r.ticket, Model: r.settings.Model, SessionID: r.sessionID,
-		})
-	}
-	return workflow.ExecuteActivity(agentContext(ctx), activities.Resume, port.ResumeRequest{
-		Workdir: r.workdir, Ticket: r.ticket, Model: r.settings.Model, SessionID: r.sessionID,
-		Instructions: r.instructions,
-	})
-}
-
-func (r *ticketRun) receiveInstruction(ctx workflow.Context, channel workflow.ReceiveChannel) {
-	var instruction string
-	channel.Receive(ctx, &instruction)
-	r.instructions = append(r.instructions, instruction)
 }
 
 func (r *ticketRun) mark(ctx workflow.Context, mark func(context.Context, port.TicketRef) error, stage string) error {

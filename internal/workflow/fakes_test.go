@@ -303,7 +303,6 @@ type fakeAgent struct {
 	queued      []string
 	queueRuns   [][]port.TicketRef
 	implements  []port.ImplementRequest
-	resumes     []port.ResumeRequest
 }
 
 func (a *fakeAgent) QueueTicket(_ context.Context, request port.QueueRequest) (port.QueueReport, error) {
@@ -327,13 +326,6 @@ func (a *fakeAgent) Implement(ctx context.Context, request port.ImplementRequest
 	if hook != nil {
 		return hook(ctx)
 	}
-	return a.nextResult()
-}
-
-func (a *fakeAgent) Resume(_ context.Context, request port.ResumeRequest) error {
-	a.mu.Lock()
-	a.resumes = append(a.resumes, request)
-	a.mu.Unlock()
 	return a.nextResult()
 }
 
@@ -416,6 +408,7 @@ func newEnvironment(t *testing.T, settings factoryworkflow.Settings, fakes facto
 	env.RegisterWorkflowWithOptions(flows.Dispatch, workflow.RegisterOptions{Name: factoryworkflow.DispatchWorkflowName})
 	env.RegisterWorkflowWithOptions(flows.DispatchTick, workflow.RegisterOptions{Name: factoryworkflow.DispatchTickWorkflowName})
 	env.RegisterWorkflowWithOptions(flows.Ticket, workflow.RegisterOptions{Name: factoryworkflow.TicketWorkflowName})
+	env.RegisterWorkflowWithOptions(flows.Implement, workflow.RegisterOptions{Name: factoryworkflow.ImplementWorkflowName})
 	env.RegisterActivity(&activity.Activities{
 		Paracell:          fakes.paracell,
 		TicketTracker:     fakes.tracker,
