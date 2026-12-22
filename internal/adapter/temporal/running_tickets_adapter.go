@@ -21,7 +21,7 @@ var _ execution.RunningTicketsPort = RunningTicketsAdapter{}
 
 func (a RunningTicketsAdapter) RunningTickets(ctx context.Context) ([]string, error) {
 	query := fmt.Sprintf("WorkflowType = %q AND ExecutionStatus = \"Running\"", factoryworkflow.TicketWorkflowName)
-	var issues []string
+	var ids []string
 	var pageToken []byte
 	for {
 		response, err := a.Client.ListWorkflow(ctx, &workflowservice.ListWorkflowExecutionsRequest{Query: query, NextPageToken: pageToken})
@@ -30,15 +30,15 @@ func (a RunningTicketsAdapter) RunningTickets(ctx context.Context) ([]string, er
 		}
 		for _, info := range response.GetExecutions() {
 			id := info.GetExecution().GetWorkflowId()
-			issue, ok := factoryworkflow.TicketIssue(id)
+			ticketID, ok := factoryworkflow.TicketID(id)
 			if !ok {
 				return nil, fmt.Errorf("running %s workflow %q has no %q prefix", factoryworkflow.TicketWorkflowName, id, factoryworkflow.TicketWorkflowID(""))
 			}
-			issues = append(issues, issue)
+			ids = append(ids, ticketID)
 		}
 		pageToken = response.GetNextPageToken()
 		if len(pageToken) == 0 {
-			return issues, nil
+			return ids, nil
 		}
 	}
 }

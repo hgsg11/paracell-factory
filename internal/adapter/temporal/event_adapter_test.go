@@ -6,10 +6,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hgsg11/paracell-factory/internal/domain/port"
 	"github.com/hgsg11/paracell-factory/internal/workflow/event"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 )
+
+var ticket5 = port.TicketRef{ID: "3005", Repository: "o/app", Number: 5}
 
 type recordingStarter struct {
 	err          error
@@ -39,7 +42,7 @@ func TestDeliver_AC3_signal_with_startで宛先のworkflowを起動する(t *tes
 	adapter := EventAdapter{Client: starter, TaskQueue: "paracell-factory"}
 
 	err := adapter.Deliver(context.Background(), event.Delivery{
-		WorkflowID: "ticket-5", WorkflowType: "ticket", Signal: "ticket.started", Event: event.Event{Name: "ticket.started", Issue: "5"},
+		WorkflowID: "ticket-5", WorkflowType: "ticket", Signal: "ticket.started", Event: event.Event{Name: "ticket.started", Ticket: ticket5},
 	})
 
 	if err != nil {
@@ -48,7 +51,10 @@ func TestDeliver_AC3_signal_with_startで宛先のworkflowを起動する(t *tes
 	if starter.workflowID != "ticket-5" || starter.signal != "ticket.started" || starter.options.ID != "ticket-5" || starter.options.TaskQueue != "paracell-factory" || starter.workflow != "ticket" {
 		t.Fatalf("signal-with-start = %+v", starter)
 	}
-	event := event.Event{Name: "ticket.started", Issue: "5"}
+	event := event.Event{Name: "ticket.started", Ticket: ticket5}
+	if len(starter.options.Memo) != 0 {
+		t.Fatalf("memo = %v, want none without a memo in the delivery", starter.options.Memo)
+	}
 	if starter.signalArg != event || len(starter.workflowArgs) != 1 || starter.workflowArgs[0] != event {
 		t.Fatalf("signal argument = %+v, workflow arguments = %+v; want the event in both", starter.signalArg, starter.workflowArgs)
 	}
@@ -70,7 +76,7 @@ func TestDeliver_AC3_workflowの型がなければ動いているworkflowにsign
 	adapter := EventAdapter{Client: starter, TaskQueue: "paracell-factory"}
 
 	err := adapter.Deliver(context.Background(), event.Delivery{
-		WorkflowID: "ticket-5", Signal: "ticket.started", Event: event.Event{Name: "ticket.started", Issue: "5"},
+		WorkflowID: "ticket-5", Signal: "ticket.started", Event: event.Event{Name: "ticket.started", Ticket: ticket5},
 	})
 
 	if err != nil {
@@ -99,5 +105,22 @@ func TestDeliver_AC3_signalだけの配信のほかの失敗は宛先付きで�
 
 	if !errors.Is(err, failure) || !strings.Contains(err.Error(), "ticket-5") {
 		t.Fatalf("error = %v, want the wrapped failure", err)
+	}
+}
+
+func TestDeliver_AC3_配信のmemoを起動するworkflowのmemoにする(t *testing.T) {
+	starter := &recordingStarter{}
+	adapter := EventAdapter{Client: starter, TaskQueue: "paracell-factory"}
+
+	err := adapter.Deliver(context.Background(), event.Delivery{
+		WorkflowID: "ticket-3005", WorkflowType: "ticket", Signal: "ticket.enqueued", Event: event.Event{Name: "ticket.enqueued", Ticket: ticket5},
+		Memo: map[string]string{"issue": "o/app#5"},
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(starter.options.Memo) != 1 || starter.options.Memo["issue"] != "o/app#5" {
+		t.Fatalf("memo = %v, want issue o/app#5", starter.options.Memo)
 	}
 }

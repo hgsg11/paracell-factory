@@ -21,93 +21,93 @@ type Activities struct {
 	HeartbeatInterval time.Duration
 }
 
-func (a *Activities) StartTicket(ctx context.Context, issue string) error {
-	return a.Paracell.StartTicket(ctx, issue)
+func (a *Activities) StartTicket(ctx context.Context, ticket port.TicketRef) error {
+	return a.Paracell.StartTicket(ctx, ticket)
 }
 
-func (a *Activities) TicketWorkdir(_ context.Context, issue string) (string, error) {
-	return a.Paracell.TicketWorkdir(issue), nil
+func (a *Activities) TicketWorkdir(_ context.Context, ticket port.TicketRef) (string, error) {
+	return a.Paracell.TicketWorkdir(ticket), nil
 }
 
-func (a *Activities) FinishTicket(ctx context.Context, issue string) error {
-	return a.Paracell.FinishTicket(ctx, issue)
+func (a *Activities) FinishTicket(ctx context.Context, ticket port.TicketRef) error {
+	return a.Paracell.FinishTicket(ctx, ticket)
 }
 
-func (a *Activities) AbandonTicket(ctx context.Context, issue string) error {
-	return a.Paracell.AbandonTicket(ctx, issue)
+func (a *Activities) AbandonTicket(ctx context.Context, ticket port.TicketRef) error {
+	return a.Paracell.AbandonTicket(ctx, ticket)
 }
 
-func (a *Activities) DropTicket(ctx context.Context, issue string) error {
-	return a.Paracell.DropTicket(ctx, issue)
+func (a *Activities) DropTicket(ctx context.Context, ticket port.TicketRef) error {
+	return a.Paracell.DropTicket(ctx, ticket)
 }
 
 func (a *Activities) RunningTickets(ctx context.Context) ([]string, error) {
 	return a.Running.RunningTickets(ctx)
 }
 
-func (a *Activities) ReadyTickets(ctx context.Context, running []string) ([]string, error) {
+func (a *Activities) ReadyTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
 	return a.TicketTracker.ReadyTickets(ctx, running)
 }
 
-func (a *Activities) WaitingTickets(ctx context.Context, running []string) ([]string, error) {
+func (a *Activities) WaitingTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
 	return a.TicketTracker.WaitingTickets(ctx, running)
 }
 
-func (a *Activities) StartedTickets(ctx context.Context, running []string) ([]string, error) {
+func (a *Activities) StartedTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
 	return a.TicketTracker.StartedTickets(ctx, running)
 }
 
-func (a *Activities) WithdrawnTickets(ctx context.Context, running []string) ([]string, error) {
+func (a *Activities) WithdrawnTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
 	return a.TicketTracker.WithdrawnTickets(ctx, running)
 }
 
-func (a *Activities) NotPlannedTickets(ctx context.Context, running []string) ([]string, error) {
+func (a *Activities) NotPlannedTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
 	return a.TicketTracker.NotPlannedTickets(ctx, running)
 }
 
-func (a *Activities) NotPlannedCards(ctx context.Context, running []string) ([]string, error) {
+func (a *Activities) NotPlannedCards(ctx context.Context, running []string) ([]port.TicketRef, error) {
 	return a.TicketTracker.NotPlannedCards(ctx, running)
 }
 
-func (a *Activities) HasFailure(ctx context.Context, issue string) (bool, error) {
-	return a.TicketTracker.HasFailure(ctx, issue)
+func (a *Activities) HasFailure(ctx context.Context, ticket port.TicketRef) (bool, error) {
+	return a.TicketTracker.HasFailure(ctx, ticket)
 }
 
-func (a *Activities) MarkQueued(ctx context.Context, issue string) error {
-	return a.TicketTracker.MarkQueued(ctx, issue)
+func (a *Activities) MarkQueued(ctx context.Context, ticket port.TicketRef) error {
+	return a.TicketTracker.MarkQueued(ctx, ticket)
 }
 
-func (a *Activities) MarkImplementing(ctx context.Context, issue string) error {
-	return a.TicketTracker.MarkImplementing(ctx, issue)
+func (a *Activities) MarkImplementing(ctx context.Context, ticket port.TicketRef) error {
+	return a.TicketTracker.MarkImplementing(ctx, ticket)
 }
 
-func (a *Activities) MarkInReview(ctx context.Context, issue string) error {
-	return a.TicketTracker.MarkInReview(ctx, issue)
+func (a *Activities) MarkInReview(ctx context.Context, ticket port.TicketRef) error {
+	return a.TicketTracker.MarkInReview(ctx, ticket)
 }
 
-func (a *Activities) MarkDone(ctx context.Context, issue string) error {
-	return a.TicketTracker.MarkDone(ctx, issue)
+func (a *Activities) MarkDone(ctx context.Context, ticket port.TicketRef) error {
+	return a.TicketTracker.MarkDone(ctx, ticket)
 }
 
-func (a *Activities) MarkNotPlanned(ctx context.Context, issue string) error {
-	return a.TicketTracker.MarkNotPlanned(ctx, issue)
+func (a *Activities) MarkNotPlanned(ctx context.Context, ticket port.TicketRef) error {
+	return a.TicketTracker.MarkNotPlanned(ctx, ticket)
 }
 
-func (a *Activities) ReportFailure(ctx context.Context, issue string, message string) error {
-	return a.TicketTracker.ReportFailure(ctx, issue, message)
+func (a *Activities) ReportFailure(ctx context.Context, ticket port.TicketRef, message string) error {
+	return a.TicketTracker.ReportFailure(ctx, ticket, message)
 }
 
 func (a *Activities) FindPullRequest(ctx context.Context, workdir string) (port.PullRequestLookup, error) {
 	return a.CodeReview.FindPullRequest(ctx, workdir)
 }
 
-func (a *Activities) PullRequestState(ctx context.Context, number int) (port.PullRequestState, error) {
-	return a.CodeReview.PullRequestState(ctx, number)
+func (a *Activities) PullRequestState(ctx context.Context, repository string, number int) (port.PullRequestState, error) {
+	return a.CodeReview.PullRequestState(ctx, repository, number)
 }
 
-func (a *Activities) QueueTicket(ctx context.Context, issue string) (port.QueueReport, error) {
+func (a *Activities) QueueTicket(ctx context.Context, request port.QueueRequest) (port.QueueReport, error) {
 	return whileHeartbeating(ctx, a.HeartbeatInterval, func(ctx context.Context) (port.QueueReport, error) {
-		return a.Agent.QueueTicket(ctx, issue)
+		return a.Agent.QueueTicket(ctx, request)
 	})
 }
 

@@ -6,7 +6,7 @@ import (
 )
 
 type AgentPort interface {
-	QueueTicket(ctx context.Context, issue string) (QueueReport, error)
+	QueueTicket(ctx context.Context, request QueueRequest) (QueueReport, error)
 	Implement(ctx context.Context, request ImplementRequest) error
 	Resume(ctx context.Context, request ResumeRequest) error
 }
@@ -28,6 +28,11 @@ func NewQueueResult(value string) (QueueResult, error) {
 	}
 }
 
+type QueueRequest struct {
+	Ticket  TicketRef
+	Running []TicketRef
+}
+
 type QueueReport struct {
 	Result  QueueResult
 	Message string
@@ -35,7 +40,7 @@ type QueueReport struct {
 
 type ImplementRequest struct {
 	Workdir   string
-	Issue     string
+	Ticket    TicketRef
 	Model     string
 	SessionID string
 	Attempt   int32
@@ -43,7 +48,7 @@ type ImplementRequest struct {
 
 type ResumeRequest struct {
 	Workdir      string
-	Issue        string
+	Ticket       TicketRef
 	Model        string
 	SessionID    string
 	Instructions []string

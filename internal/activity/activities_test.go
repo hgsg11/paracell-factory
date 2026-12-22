@@ -15,12 +15,14 @@ import (
 	"go.temporal.io/sdk/testsuite"
 )
 
+var testTicket = port.TicketRef{ID: "4007", Repository: "o/r", Number: 7}
+
 type heartbeatWaitingAgent struct {
 	heartbeat <-chan struct{}
 	result    error
 }
 
-func (a heartbeatWaitingAgent) QueueTicket(context.Context, string) (port.QueueReport, error) {
+func (a heartbeatWaitingAgent) QueueTicket(context.Context, port.QueueRequest) (port.QueueReport, error) {
 	return port.QueueReport{Result: port.QueueResultQueued}, a.wait()
 }
 
@@ -56,9 +58,9 @@ func TestActivities_AC3_agentの実行中はheartbeatを記録する(t *testing.
 		run  func(*Activities) any
 		arg  any
 	}{
-		{"QueueTicket", func(a *Activities) any { return a.QueueTicket }, "7"},
-		{"Implement", func(a *Activities) any { return a.Implement }, port.ImplementRequest{Issue: "7"}},
-		{"Resume", func(a *Activities) any { return a.Resume }, port.ResumeRequest{Issue: "7"}},
+		{"QueueTicket", func(a *Activities) any { return a.QueueTicket }, port.QueueRequest{Ticket: testTicket}},
+		{"Implement", func(a *Activities) any { return a.Implement }, port.ImplementRequest{Ticket: testTicket}},
+		{"Resume", func(a *Activities) any { return a.Resume }, port.ResumeRequest{Ticket: testTicket}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,7 +82,7 @@ func TestActivities_AC2_QueueTicketはagentの報告を返す(t *testing.T) {
 	activities := &Activities{Agent: heartbeatWaitingAgent{heartbeat: heartbeat}, HeartbeatInterval: time.Millisecond}
 	env.RegisterActivity(activities)
 
-	encoded, err := env.ExecuteActivity(activities.QueueTicket, "7")
+	encoded, err := env.ExecuteActivity(activities.QueueTicket, port.QueueRequest{Ticket: testTicket})
 
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +98,7 @@ func TestActivities_AC3_agentのエラーを返す(t *testing.T) {
 	activities := &Activities{Agent: heartbeatWaitingAgent{heartbeat: heartbeat, result: errors.New("claude exited with status 1")}, HeartbeatInterval: time.Millisecond}
 	env.RegisterActivity(activities)
 
-	_, err := env.ExecuteActivity(activities.Implement, port.ImplementRequest{Issue: "7"})
+	_, err := env.ExecuteActivity(activities.Implement, port.ImplementRequest{Ticket: testTicket})
 
 	if err == nil || !strings.Contains(err.Error(), "claude exited with status 1") {
 		t.Fatalf("Implement error = %v, want the agent error", err)
@@ -120,7 +122,7 @@ func TestActivities_AC1_Implementはactivityの試行回数をagentに渡す(t *
 	activities := &Activities{Agent: agent, HeartbeatInterval: time.Hour}
 	env.RegisterActivity(activities)
 
-	_, err := env.ExecuteActivity(activities.Implement, port.ImplementRequest{Issue: "7", SessionID: "s-1"})
+	_, err := env.ExecuteActivity(activities.Implement, port.ImplementRequest{Ticket: testTicket, SessionID: "s-1"})
 
 	if err != nil {
 		t.Fatal(err)
@@ -147,8 +149,8 @@ func TestActivities_AC3_Publishは配信に失敗したらそこで止めてエ�
 	activities := &Activities{Events: events}
 	env.RegisterActivity(activities)
 	deliveries := []event.Delivery{
-		{WorkflowID: "ticket-1", Event: event.Event{Name: "ticket.started", Issue: "1"}},
-		{WorkflowID: "dispatch", Event: event.Event{Name: "ticket.started", Issue: "1"}},
+		{WorkflowID: "ticket-1", Event: event.Event{Name: "ticket.started", Ticket: testTicket}},
+		{WorkflowID: "dispatch", Event: event.Event{Name: "ticket.started", Ticket: testTicket}},
 	}
 
 	_, err := env.ExecuteActivity(activities.Publish, deliveries)

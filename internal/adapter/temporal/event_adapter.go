@@ -28,6 +28,12 @@ func (a EventAdapter) Deliver(ctx context.Context, delivery event.Delivery) erro
 		return a.signalRunning(ctx, delivery)
 	}
 	options := client.StartWorkflowOptions{ID: delivery.WorkflowID, TaskQueue: a.TaskQueue}
+	if len(delivery.Memo) > 0 {
+		options.Memo = make(map[string]any, len(delivery.Memo))
+		for key, value := range delivery.Memo {
+			options.Memo[key] = value
+		}
+	}
 	if _, err := a.Client.SignalWithStartWorkflow(ctx, delivery.WorkflowID, delivery.Signal, delivery.Event, options, delivery.WorkflowType, delivery.Event); err != nil {
 		return fmt.Errorf("signal-with-start %s with %s: %w", delivery.WorkflowID, delivery.Signal, err)
 	}

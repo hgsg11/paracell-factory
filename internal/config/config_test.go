@@ -10,7 +10,7 @@ import (
 	"github.com/hgsg11/paracell-factory/internal/adapter/githubproject"
 )
 
-const minimalTickets = "tickets:\n  provider: github\n  repository: hgsg11/paracell\n  project:\n    owner: hgsg11\n    number: 1\n"
+const minimalTickets = "tickets:\n  provider: github\n  project:\n    owner: hgsg11\n    number: 1\n"
 
 func writeConfig(t *testing.T, content string) string {
 	t.Helper()
@@ -33,7 +33,6 @@ func newColumns(t *testing.T, planning, ready, queued, implementing, inReview, d
 func TestLoad_AC6_すべての項目を読む(t *testing.T) {
 	path := writeConfig(t, `tickets:
   provider: github
-  repository: hgsg11/paracell
   project:
     owner: hgsg11
     number: 1
@@ -59,7 +58,7 @@ implement:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Tickets.Repository != "hgsg11/paracell" || cfg.Tickets.Project != (Project{Owner: "hgsg11", Number: 1}) || cfg.Tickets.StatusField != "Stage" || cfg.Tickets.FailureLabel != "needs-human" {
+	if cfg.Tickets.Project != (Project{Owner: "hgsg11", Number: 1}) || cfg.Tickets.StatusField != "Stage" || cfg.Tickets.FailureLabel != "needs-human" {
 		t.Fatalf("tickets = %+v", cfg.Tickets)
 	}
 	if want := newColumns(t, "Planning", "Ready", "Queued", "Implementing", "In review", "Shipped", "Won't do"); cfg.Tickets.Columns != want {
@@ -108,12 +107,10 @@ func TestLoad_AC6_不正な設定を拒否する(t *testing.T) {
 		content string
 		message string
 	}{
-		"repositoryがない":     {"tickets:\n  provider: github\n" + project, "tickets.repository is required"},
-		"repositoryが空白だけ":   {"tickets:\n  provider: github\n  repository: \"  \"\n" + project, "tickets.repository is required"},
-		"providerがgithub以外": {"tickets:\n  provider: gitlab\n  repository: a/b\n" + project, "tickets.provider"},
-		"providerがない":       {"tickets:\n  repository: a/b\n" + project, "tickets.provider"},
-		"projectがない":        {"tickets:\n  provider: github\n  repository: a/b\n", "tickets.project.owner"},
-		"projectの番号がない":     {"tickets:\n  provider: github\n  repository: a/b\n  project:\n    owner: hgsg11\n", "tickets.project.number"},
+		"providerがgithub以外": {"tickets:\n  provider: gitlab\n" + project, "tickets.provider"},
+		"providerがない":       {"tickets:\n" + project, "tickets.provider"},
+		"projectがない":        {"tickets:\n  provider: github\n", "tickets.project.owner"},
+		"projectの番号がない":     {"tickets:\n  provider: github\n  project:\n    owner: hgsg11\n", "tickets.project.number"},
 		"Statusの値が重なる":      {minimalTickets + "  status:\n    queued: 実装中\n", "tickets.status"},
 		"選択条件は持たない":         {minimalTickets + "  select:\n    labels: [ready]\n", "select"},
 		"failedLabelは持たない":  {minimalTickets + "  failedLabel: factory-failed\n", "failedLabel"},
@@ -142,5 +139,17 @@ func TestLoad_AC6_ファイルがなければエラーにする(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "read factory config") {
 		t.Fatalf("Load error = %v", err)
+	}
+}
+
+func TestLoad_AC6_tickets_repositoryを書いた古い設定も読み込み値は使わない(t *testing.T) {
+	for _, repository := range []string{"hgsg11/paracell", "\"  \""} {
+		path := writeConfig(t, "tickets:\n  provider: github\n  repository: "+repository+"\n  project:\n    owner: hgsg11\n    number: 1\n")
+
+		cfg, err := Load(path)
+
+		if err != nil || cfg.Tickets.Project != (Project{Owner: "hgsg11", Number: 1}) {
+			t.Fatalf("Load with repository %s = %+v, %v; want the project and no error", repository, cfg.Tickets, err)
+		}
 	}
 }

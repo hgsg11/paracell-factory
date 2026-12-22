@@ -151,14 +151,13 @@ func run(ctx context.Context, args []string, root string) error {
 		Paracell: paracellcli.Adapter{Runner: execRunner, Root: root},
 		TicketTracker: githubproject.Adapter{
 			Runner:        execRunner,
-			Repository:    cfg.Tickets.Repository,
 			Owner:         cfg.Tickets.Project.Owner,
 			ProjectNumber: cfg.Tickets.Project.Number,
 			StatusField:   cfg.Tickets.StatusField,
 			Columns:       cfg.Tickets.Columns,
 			FailureLabel:  cfg.Tickets.FailureLabel,
 		},
-		CodeReview: githubpr.Adapter{Runner: execRunner, Repository: cfg.Tickets.Repository},
+		CodeReview: githubpr.Adapter{Runner: execRunner},
 		Agent:      claude.Adapter{Runner: execRunner, Root: root},
 	})
 	if err != nil {

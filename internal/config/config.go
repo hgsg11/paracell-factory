@@ -36,7 +36,6 @@ type Config struct {
 }
 
 type Tickets struct {
-	Repository   string
 	Project      Project
 	StatusField  string
 	Columns      githubproject.Columns
@@ -59,7 +58,9 @@ type Implement struct {
 
 type file struct {
 	Tickets struct {
-		Provider   string `yaml:"provider"`
+		Provider string `yaml:"provider"`
+		// Repository is no longer used: the factory handles every issue on
+		// the board. It is read so that an old file still loads.
 		Repository string `yaml:"repository"`
 		Project    struct {
 			Owner  string `yaml:"owner"`
@@ -137,10 +138,6 @@ func newTickets(raw file) (Tickets, error) {
 	if raw.Tickets.Provider != ProviderGitHub {
 		return Tickets{}, fmt.Errorf("tickets.provider must be %q, got %q", ProviderGitHub, raw.Tickets.Provider)
 	}
-	repository := strings.TrimSpace(raw.Tickets.Repository)
-	if repository == "" {
-		return Tickets{}, errors.New("tickets.repository is required")
-	}
 	owner := strings.TrimSpace(raw.Tickets.Project.Owner)
 	if owner == "" {
 		return Tickets{}, errors.New("tickets.project.owner is required")
@@ -162,7 +159,6 @@ func newTickets(raw file) (Tickets, error) {
 		return Tickets{}, fmt.Errorf("tickets.status: %w", err)
 	}
 	return Tickets{
-		Repository:   repository,
 		Project:      Project{Owner: owner, Number: raw.Tickets.Project.Number},
 		StatusField:  withDefault(status.Field, DefaultStatusField),
 		Columns:      columns,
