@@ -90,7 +90,7 @@ func TestLoad_AC6_省略した項目は既定値になる(t *testing.T) {
 	if cfg.Tickets.FailureLabel != "要対応" || cfg.Tickets.StatusField != "Status" {
 		t.Fatalf("failureLabel = %q, status field = %q; want 要対応 and Status", cfg.Tickets.FailureLabel, cfg.Tickets.StatusField)
 	}
-	if want := newColumns(t, "計画中", "実装待ち", "キュー済み", "実装中", "PRレビュー中", "Done", "実装対象外"); cfg.Tickets.Columns != want {
+	if want := newColumns(t, "計画中", "実装待ち", "キュー済み", "実装中", "PRレビュー中", "マージ済み", "実装対象外"); cfg.Tickets.Columns != want {
 		t.Fatalf("columns = %+v, want %+v", cfg.Tickets.Columns, want)
 	}
 	if cfg.Dispatch.MaxImplementing != 3 {
@@ -169,7 +169,7 @@ func TestWriteNew_AC3_書いた設定をLoadで読むとプロジェクトと既
 	if cfg.Tickets.Project != (Project{Owner: "alice", Number: 7}) || cfg.Tickets.StatusField != "Status" || cfg.Tickets.FailureLabel != "要対応" {
 		t.Fatalf("tickets = %+v", cfg.Tickets)
 	}
-	if want := newColumns(t, "計画中", "実装待ち", "キュー済み", "実装中", "PRレビュー中", "Done", "実装対象外"); cfg.Tickets.Columns != want {
+	if want := newColumns(t, "計画中", "実装待ち", "キュー済み", "実装中", "PRレビュー中", "マージ済み", "実装対象外"); cfg.Tickets.Columns != want {
 		t.Fatalf("columns = %+v, want %+v", cfg.Tickets.Columns, want)
 	}
 	if cfg.Dispatch.MaxImplementing != 3 {

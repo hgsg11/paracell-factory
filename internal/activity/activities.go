@@ -48,6 +48,10 @@ func (a *Activities) InReviewTickets(ctx context.Context) ([]port.TicketRef, err
 	return a.TicketTracker.InReviewTickets(ctx)
 }
 
+func (a *Activities) MergedTickets(ctx context.Context) ([]port.TicketRef, error) {
+	return a.TicketTracker.MergedTickets(ctx)
+}
+
 func (a *Activities) WithdrawnTickets(ctx context.Context) ([]port.TicketRef, error) {
 	return a.TicketTracker.WithdrawnTickets(ctx)
 }

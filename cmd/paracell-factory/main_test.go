@@ -314,10 +314,13 @@ func TestRunInit_AC2_ボードとラベルと設定ファイルを作りURLと�
 	if want := []string{"copy hgsg11 alice app factory", "link alice/app", "label 要対応"}; strings.Join(board.calls, "|") != strings.Join(want, "|") {
 		t.Fatalf("calls = %q, want %q", board.calls, want)
 	}
-	for _, part := range []string{"https://github.com/users/alice/projects/5", filepath.Join(root, "paracell-factory.yaml"), "turn off the project's built-in workflow \"Item closed\"", "run paracell-factory"} {
+	for _, part := range []string{"https://github.com/users/alice/projects/5", filepath.Join(root, "paracell-factory.yaml"), "  2. start Temporal and run paracell-factory"} {
 		if !strings.Contains(stdout.String(), part) {
 			t.Errorf("output does not contain %q:\n%s", part, stdout.String())
 		}
+	}
+	if strings.Contains(stdout.String(), "Item closed") {
+		t.Errorf("output still asks to turn off Item closed:\n%s", stdout.String())
 	}
 }
 
@@ -377,16 +380,26 @@ func TestReadme_ログの置き場所とlogコマンドを書いている(t *tes
 	}
 }
 
-func TestReadme_initの節でproject組み込みの自動化Item_closedをoffにすると書いている(t *testing.T) {
+func TestReadme_Item_closedをoffにする案内を外しマージ済みの列と移行の手順を書いている(t *testing.T) {
 	content, err := os.ReadFile("../../README.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	initSection := section(string(content), "## すぐ使い始める（`paracell-factory init`）\n")
+	readme := string(content)
+	initSection := section(readme, "## すぐ使い始める（`paracell-factory init`）\n")
+	migration := section(readme, "## 「Done」の列を使っていた factory から移る\n")
 
-	for _, fragment := range []string{"Item closed", "off"} {
-		if !strings.Contains(initSection, fragment) {
-			t.Errorf("the init section does not contain %q", fragment)
+	if strings.Contains(initSection, "を off にして") || strings.Contains(initSection, "Workflows で off") {
+		t.Errorf("the init section still asks to turn off Item closed:\n%s", initSection)
+	}
+	for _, fragment := range []string{"マージ済み", "1 日以内", "done: マージ済み"} {
+		if !strings.Contains(readme, fragment) {
+			t.Errorf("README does not contain %q", fragment)
+		}
+	}
+	for _, fragment := range []string{"「Done」を「マージ済み」に改名", "`tickets.status.done: Done`"} {
+		if !strings.Contains(migration, fragment) {
+			t.Errorf("the migration section does not contain %q", fragment)
 		}
 	}
 }

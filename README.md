@@ -14,7 +14,7 @@
   | 開始前のチケットをキューから外す | `paracell dequeue <ID>` |
   | チケットの Cell で agent を動かす | `paracell enter <ID> -- claude -p ...` |
 
-- 終了コード。0 なら成功（`start` は開始済みも成功、`dequeue` はキューにないチケットも成功）、0 以外なら失敗で、標準エラーの内容をエラーに付けます。`paracell start` が待ちで開始しなかったのか、ほかのエラーなのかは区別しません。
+- 終了コード。0 なら成功（`start` は開始済みも成功、`done` はもうないチケットも成功、`dequeue` はキューにないチケットも成功）、0 以外なら失敗で、標準エラーの内容をエラーに付けます。`paracell start` が待ちで開始しなかったのか、ほかのエラーなのかは区別しません。
 - Cell のブランチが `<prefix><ID>` という名前であること（[paracell の README](https://github.com/hgsg11/paracell)）。factory は Cell のディレクトリも prefix も知りません。
 - `paracell enter` が要るので、paracell は 3.2.0 以上が必要です。
 
@@ -29,7 +29,7 @@
 | enqueue | `enqueue` | Schedule `paracell-enqueue`（5 分ごと） | Status が「実装待ち」で失敗ラベルの付いていない open な issue を古い順に、headless の `claude -p` が paracell-queue スキルでキューに登録し、agent が `queued` と報告したらカードを「キュー済み」にする |
 | dispatch | `dispatch` | Schedule `paracell-dispatch`（30 秒ごと） | `maxImplementing` から「実装中」のカードの枚数を引いた空き枠のぶんだけ、「キュー済み」の open な issue をボードの順に `paracell start <ID> --headless` で開始し、カードを「実装中」にして `implement-<ID>` を起動する。`implement-<ID>` は待たず、覚えない。開始に失敗したチケットは飛ばして次へ進み、「キュー済み」に残って次の回にまた試す |
 | implement | `implement-<ID>` | dispatch | `paracell enter <ID> -- claude -p` で Cell の中の agent に実装から PR 作成までを任せ、PR ができたらカードを「PRレビュー中」にする。agent が動いているあいだ 1 分ごとに issue を読み、not planned で閉じられていたら agent を止めてカードを動かさずに終わる。実装は ticket-to-pr-lite が担う（[実装の agent](#実装の-agent)）。agent は issue のリポジトリの worktree に `cd` で移って `/ticket-to-pr-lite:ticket-to-pr <issue の URL>` を実行し、それが commit したら PR の base（ブランチの upstream）を読んで push し、PR を作る。状態を持たず、入力はチケットだけ。Claude のセッション ID はチケット ID から決まる UUID で、activity のリトライでは同じセッションを `--resume` する |
-| finish | `finish` | Schedule `paracell-finish`（1 分ごと） | 「PRレビュー中」のカードのうち PR が merged のものを `paracell done` で終え、カードを「Done」にする。merged 以外は何もしない。PR のコメントとレビューは読まない |
+| finish | `finish` | Schedule `paracell-finish`（1 分ごと） | 「PRレビュー中」のカードのうち PR が merged のものを `paracell done` で終え、カードを「マージ済み」にする。merged 以外は何もしない。PR のコメントとレビューは読まない。続けて、「マージ済み」のカードのうち issue が完了で閉じてから 1 日以内のものも `paracell done` で終える（カードは動かさない） |
 | withdraw | `withdraw` | Schedule `paracell-withdraw`（1 分ごと） | 人が「計画中」か「実装対象外」に戻した open な issue を `paracell dequeue` でキューから外す。カードは人が置いた列のまま |
 | not-planned | `not-planned` | Schedule `paracell-not-planned`（1 分ごと） | not planned で閉じられた issue を、開始前（カードが「実装中」「PRレビュー中」以外）なら `paracell dequeue`、開始後なら `paracell abandon` で終え、カードを「実装対象外」にする |
 
@@ -44,8 +44,15 @@
 | キュー済み | factory | enqueue がキューに登録したとき |
 | 実装中 | factory | dispatch が開始したとき |
 | PRレビュー中 | factory | agent が PR を作ったとき |
-| Done | factory | PR が merged になり `paracell done` で終えたとき |
+| マージ済み | factory または組み込みのワークフロー「Item closed」 | PR が merged になり `paracell done` で終えたとき |
 | 実装対象外 | 人または factory | not planned で閉じられたとき |
+
+`Closes #N` の PR を merge すると issue が閉じ、組み込みのワークフロー「Item closed」がカードをすぐ「マージ済み」に動かします。「Item closed」は on のままでかまいません。finish は「マージ済み」のカードのうち、issue が閉じてから 1 日以内のものを `paracell done` で終えるので、finish より先にカードが動いても Cell とチケットは次の finish で片付きます。
+
+- 「マージ済み」かどうかはボードの列だけで決め、PR が merge されたかは確かめません。人が手で「マージ済み」に動かしたカードも、issue が閉じていれば片付けます。
+- issue が open のものと、not planned で閉じたものは、「マージ済み」にあっても片付けません。
+- factory は片付けたかどうかを記録しません。`paracell done` はもうないチケットには何もせず成功するので、1 日のあいだは毎回呼びます。1 件の片付けに失敗しても残りを続け、最後に finish のエラーにします。
+- 閉じてから 1 日を過ぎたカードは片付けません（`paracell done` を呼ぶ回数がカードの数とともに増え続けないようにするためです）。残っていたら手で `paracell done <ID>` を実行します。
 
 PR が merge されずに閉じられても、カードは「PRレビュー中」に残ります。やめるなら issue を not planned で閉じ、続けるなら PR を開き直すか新しく出します。
 
@@ -75,7 +82,7 @@ temporal workflow list --query 'WorkflowType = "implement" AND ExecutionStatus =
   ```
 
 - キュー登録の agent には、issue（`<owner>/<repo>#<番号>`）と paracell のチケットの ID を分けて渡し、カードが「キュー済み」「実装中」「PRレビュー中」にあるチケットの ID と issue の対応表も渡します。`paracell planned` の `ISSUE` 列は ID なので、issue の本文に書かれた前のチケットとこの表で突き合わせます。実装の agent には、issue を読み、PR の本文にその issue への参照を書くよう指示します。
-- PR は、issue のあるリポジトリの PR から、head のブランチ名がチケットの ID で終わるもの（ID の直前は英数字以外）を探します。implement は open な PR（`gh pr list --repo <owner>/<repo> --state open`）を探し、2 つ以上ならエラーにします。finish は merged な PR（`--state merged`）を探し、1 つでもあれば終えます。
+- PR は、issue のあるリポジトリの PR から、head のブランチ名がチケットの ID で終わるもの（ID の直前は英数字以外）を探します。implement は open な PR（`gh pr list --repo <owner>/<repo> --state open`）を探し、2 つ以上ならエラーにします。finish は「PRレビュー中」のカードについて merged な PR（`--state merged`）を探し、1 つでもあれば終えます。「マージ済み」のカードは PR を探さずに終えます。
 
 ## インストール
 
@@ -111,7 +118,7 @@ agent への指示は shell のコマンドの書き方を縛りません。agen
 
 `hgsg11` に公開のテンプレート用プロジェクト [hgsg11 の project 3](https://github.com/users/hgsg11/projects/3) を置いています。中身は次のとおりです。
 
-- Status の項目と列: 計画中、実装待ち、キュー済み、実装中、PRレビュー中、Done、実装対象外
+- Status の項目と列: 計画中、実装待ち、キュー済み、実装中、PRレビュー中、マージ済み、実装対象外
 - ボードのビューと、組み込みのワークフロー
 
 GitHub Projects の「テンプレートとして登録する」機能は organization 向けですが、公開プロジェクトは `gh project copy` で個人のアカウントにも複製できます。複製されるのは項目（Status の列を含む）、ビュー、組み込みのワークフローです。issue は複製しません。
@@ -142,9 +149,7 @@ paracell-factory init --repo <owner>/<name> [--owner <login>] [--title <title>] 
 
 途中で失敗したら、それまでに作ったもの（複製したプロジェクト、リンク、ラベル）を表示して止まります。作ったものは消しません。直してからやり直すときは、表示されたものを手で消すか、残したまま `paracell-factory.yaml` を手で書きます。
 
-`init` のあとは、`paracell-factory.yaml` の `implement.permissionMode`、`allowedTools`、`disallowedTools` を足し（[起動する](#起動する) の 2）、複製したプロジェクトの組み込みのワークフロー「Item closed」を off にして、worker を起動します（[起動する](#起動する) の 3）。
-
-組み込みのワークフロー「Item closed」は、プロジェクトの Settings の Workflows で off にします。on のままだと、`Closes #N` の PR が merge されて issue が閉じたときにカードが「Done」に動き、finish が「PRレビュー中」のカードとして見つけられないので、`paracell done` されないまま残ります。カードを「Done」にするのは finish の仕事です。`init` も最後にこの手順を表示します。
+`init` のあとは、`paracell-factory.yaml` の `implement.permissionMode`、`allowedTools`、`disallowedTools` を足し（[起動する](#起動する) の 2）、worker を起動します（[起動する](#起動する) の 3）。組み込みのワークフロー「Item closed」は on のままでかまいません。on なら merge したカードはすぐ「マージ済み」に動き、finish がその Cell とチケットを片付けます。
 
 列名を変えたいときは、複製したプロジェクトの Status の列と `paracell-factory.yaml` の `tickets.status` を同じ名前に直します。フォークは要りません。
 
@@ -171,7 +176,7 @@ paracell-factory init --repo <owner>/<name> [--owner <login>] [--title <title>] 
        queued: キュー済み
        implementing: 実装中
        inReview: PRレビュー中
-       done: Done
+       done: マージ済み
        notPlanned: 実装対象外
      failureLabel: 要対応           # 省略時 要対応
    dispatch:
@@ -253,6 +258,15 @@ paracell-factory log <ID>
 ボードの列名や Status の名前、失敗ラベル、Temporal の接続先は `paracell-factory.yaml`、フラグ、環境変数で変えられるので、まずはフォークせずにリリースのバイナリで使います。issue へのコメントや agent への指示文、GitHub 以外のボードを使うときは、このリポジトリをフォークして `internal/adapter` の下のアダプタを変えます。ポート（`internal/domain/port`）とワークフローはそのまま使えます。コードのルールは [`.claude/rules/factory.md`](.claude/rules/factory.md) にあります。
 
 リリースは `v*` のタグを打つと GitHub Actions の GoReleaser が作ります。
+
+## 「Done」の列を使っていた factory から移る
+
+完了の列の既定の名前が「Done」から「マージ済み」に変わりました。新しい worker を起動する前に、次のとおり直します。
+
+1. ボードの Status の列「Done」を「マージ済み」に改名する。
+2. `paracell-factory.yaml` に `tickets.status.done: Done` があれば `マージ済み` に直す（書いていなければそのままでかまいません）。
+3. 組み込みのワークフロー「Item closed」を off にしていたなら、on に戻してかまいません。
+4. 新しい worker を起動する。
 
 ## `ticket-<ID>` とイベントでつないでいた factory から移る
 

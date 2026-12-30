@@ -23,7 +23,7 @@ const (
 	DefaultQueuedColumn       = "キュー済み"
 	DefaultImplementingColumn = "実装中"
 	DefaultInReviewColumn     = "PRレビュー中"
-	DefaultDoneColumn         = "Done"
+	DefaultDoneColumn         = "マージ済み"
 	DefaultNotPlannedColumn   = "実装対象外"
 	DefaultFailureLabel       = "要対応"
 	DefaultMaxImplementing    = 3

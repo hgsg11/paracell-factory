@@ -54,6 +54,7 @@ type card struct {
 	reason    string
 	labels    []string
 	createdAt time.Time
+	closedAt  time.Time
 }
 
 func boardPage(t *testing.T, cards ...card) string {
@@ -75,6 +76,10 @@ func boardPage(t *testing.T, cards ...card) string {
 		if repo == "" {
 			repo = "o/r"
 		}
+		var closedAt any
+		if !c.closedAt.IsZero() {
+			closedAt = c.closedAt.Format(time.RFC3339)
+		}
 		nodes = append(nodes, map[string]any{
 			"id":               "item-" + strconv.Itoa(c.number),
 			"fieldValueByName": status,
@@ -82,6 +87,7 @@ func boardPage(t *testing.T, cards ...card) string {
 				"fullDatabaseId": id,
 				"number":         c.number,
 				"createdAt":      c.createdAt.Format(time.RFC3339),
+				"closedAt":       closedAt,
 				"state":          c.state,
 				"stateReason":    c.reason,
 				"repository":     map[string]string{"nameWithOwner": repo},
@@ -270,6 +276,49 @@ func TestInReviewTickets_AC9_PRレビュー中のカードをnot_plannedで閉�
 	}
 }
 
+func TestMergedTickets_Doneの列で完了で閉じてから1日以内のissueだけを返す(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	closed := func(number int, column string, reason string, closedAt time.Time) card {
+		return card{number: number, column: column, state: "CLOSED", reason: reason, closedAt: closedAt}
+	}
+	notPlanned := closed(5, "Done", "NOT_PLANNED", now.Add(-time.Hour))
+	runner := &fakeRunner{outputs: []string{boardPage(t,
+		closed(1, "Done", "COMPLETED", now.Add(-time.Hour)),
+		closed(2, "Done", "", now.Add(-24*time.Hour)),
+		closed(3, "Done", "COMPLETED", now.Add(-24*time.Hour-time.Second)),
+		openIssue(4, "Done"),
+		notPlanned,
+		closed(6, "PRレビュー中", "COMPLETED", now.Add(-time.Hour)),
+		closed(7, "Done", "DUPLICATE", now.Add(-time.Minute)),
+		card{number: 8, column: "Done", state: "CLOSED", reason: "COMPLETED"},
+	)}}
+	adapter := newAdapter(t, runner)
+	adapter.Now = func() time.Time { return now }
+
+	got, err := adapter.MergedTickets(context.Background())
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"1", "2", "7"}; !slices.Equal(numbers(got), want) {
+		t.Fatalf("MergedTickets = %v, want %v", got, want)
+	}
+	if !strings.Contains(argValue(runner.commands[0], "query"), "closedAt") {
+		t.Fatalf("query = %s, want closedAt", argValue(runner.commands[0], "query"))
+	}
+}
+
+func TestMergedTickets_Nowがなければ今の時刻で決める(t *testing.T) {
+	recent := card{number: 1, column: "Done", state: "CLOSED", reason: "COMPLETED", closedAt: time.Now().Add(-time.Hour)}
+	old := card{number: 2, column: "Done", state: "CLOSED", reason: "COMPLETED", closedAt: time.Now().Add(-48 * time.Hour)}
+
+	got, err := newAdapter(t, &fakeRunner{outputs: []string{boardPage(t, recent, old)}}).MergedTickets(context.Background())
+
+	if err != nil || !slices.Equal(numbers(got), []string{"1"}) {
+		t.Fatalf("MergedTickets = %v, %v; want [1]", got, err)
+	}
+}
+
 func TestBoardQueries_AC9_ボードが読めなければエラーを返す(t *testing.T) {
 	failure := errors.New("gh: rate limited")
 	adapter := newAdapter(t, &fakeRunner{err: failure})
@@ -279,6 +328,7 @@ func TestBoardQueries_AC9_ボードが読めなければエラーを返す(t *te
 		"QueuedTickets":              adapter.QueuedTickets,
 		"ImplementingTickets":        adapter.ImplementingTickets,
 		"InReviewTickets":            adapter.InReviewTickets,
+		"MergedTickets":              adapter.MergedTickets,
 		"WithdrawnTickets":           adapter.WithdrawnTickets,
 		"NotPlannedUnstartedTickets": adapter.NotPlannedUnstartedTickets,
 		"NotPlannedStartedTickets":   adapter.NotPlannedStartedTickets,
