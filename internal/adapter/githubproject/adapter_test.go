@@ -129,14 +129,6 @@ func idOf(number int) string {
 	return strconv.Itoa(1000 + number)
 }
 
-func ids(numbers ...int) []string {
-	ids := make([]string, 0, len(numbers))
-	for _, number := range numbers {
-		ids = append(ids, idOf(number))
-	}
-	return ids
-}
-
 func ticketOf(number int) port.TicketRef {
 	return port.TicketRef{ID: idOf(number), Repository: "o/r", Number: number}
 }
@@ -166,7 +158,7 @@ func commandArgs(commands []command.Command) []string {
 	return args
 }
 
-func TestReadyTickets_AC5_実装待ちで未登録かつ要対応のないopenのissueを古い順に返す(t *testing.T) {
+func TestReadyTickets_AC5_実装待ちで要対応のないopenのissueを古い順に返す(t *testing.T) {
 	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	third := openIssue(3, "実装待ち")
 	third.createdAt = base.Add(2 * time.Hour)
@@ -175,12 +167,10 @@ func TestReadyTickets_AC5_実装待ちで未登録かつ要対応のないopen�
 	labeled := openIssue(2, "実装待ち")
 	labeled.createdAt = base.Add(time.Hour)
 	labeled.labels = []string{"要対応"}
-	registered := openIssue(4, "実装待ち")
-	registered.createdAt = base.Add(-time.Hour)
 	closed := card{number: 6, column: "実装待ち", state: "CLOSED", createdAt: base}
-	runner := &fakeRunner{outputs: []string{boardPage(t, third, first, labeled, registered, openIssue(5, "計画中"), closed)}}
+	runner := &fakeRunner{outputs: []string{boardPage(t, third, first, labeled, openIssue(4, "キュー済み"), openIssue(5, "計画中"), closed)}}
 
-	got, err := newAdapter(t, runner).ReadyTickets(context.Background(), ids(4))
+	got, err := newAdapter(t, runner).ReadyTickets(context.Background())
 
 	if err != nil {
 		t.Fatal(err)
@@ -196,24 +186,24 @@ func TestReadyTickets_AC5_失敗ラベルが空なら空のラベルを要対応
 	adapter := newAdapter(t, &fakeRunner{outputs: []string{boardPage(t, ready)}})
 	adapter.FailureLabel = ""
 
-	got, err := adapter.ReadyTickets(context.Background(), nil)
+	got, err := adapter.ReadyTickets(context.Background())
 
 	if err != nil || !slices.Equal(numbers(got), []string{"1"}) {
 		t.Fatalf("ReadyTickets = %v, %v; want [1]", got, err)
 	}
 }
 
-func TestWithdrawnTickets_AC9_動いているチケットのうち計画中か実装対象外に戻されたものを返す(t *testing.T) {
+func TestWithdrawnTickets_AC9_計画中か実装対象外に戻されたopenのissueを返す(t *testing.T) {
 	runner := &fakeRunner{outputs: []string{boardPage(t,
 		openIssue(1, "計画中"),
 		openIssue(2, "実装対象外"),
 		openIssue(3, "実装待ち"),
-		openIssue(4, "計画中"),
-		openIssue(5, "計画中"),
+		openIssue(4, "キュー済み"),
+		closedAsNotPlanned(5, "計画中"),
 		closedAsNotPlanned(6, "実装対象外"),
 	)}}
 
-	got, err := newAdapter(t, runner).WithdrawnTickets(context.Background(), ids(1, 2, 3, 6))
+	got, err := newAdapter(t, runner).WithdrawnTickets(context.Background())
 
 	if err != nil {
 		t.Fatal(err)
@@ -223,83 +213,108 @@ func TestWithdrawnTickets_AC9_動いているチケットのうち計画中か�
 	}
 }
 
-func TestWaitingTickets_AC9_動いているチケットのうちキュー済みにあるものをボードの順で返す(t *testing.T) {
+func TestQueuedTickets_AC9_キュー済みのopenのissueをボードの順で返す(t *testing.T) {
 	runner := &fakeRunner{outputs: []string{boardPage(t,
 		openIssue(7, "キュー済み"),
 		openIssue(2, "キュー済み"),
-		openIssue(3, "キュー済み"),
+		closedAsNotPlanned(3, "キュー済み"),
 		openIssue(4, "実装中"),
 		openIssue(5, "PRレビュー中"),
 		openIssue(6, "計画中"),
 	)}}
 
-	got, err := newAdapter(t, runner).WaitingTickets(context.Background(), ids(2, 4, 5, 6, 7))
+	got, err := newAdapter(t, runner).QueuedTickets(context.Background())
 
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"7", "2"}; !slices.Equal(numbers(got), want) {
-		t.Fatalf("WaitingTickets = %v, want %v", got, want)
+		t.Fatalf("QueuedTickets = %v, want %v", got, want)
 	}
 }
 
-func TestStartedTickets_AC9_動いているチケットのうち実装中かPRレビュー中にあるものを返す(t *testing.T) {
+func TestImplementingTickets_AC9_実装中のカードをissueの状態に関わらずすべて返す(t *testing.T) {
 	runner := &fakeRunner{outputs: []string{boardPage(t,
 		openIssue(1, "実装中"),
 		openIssue(2, "PRレビュー中"),
-		openIssue(3, "実装中"),
+		closedAsNotPlanned(3, "実装中"),
 		openIssue(4, "キュー済み"),
 		openIssue(5, "Done"),
-		openIssue(6, "実装対象外"),
 	)}}
 
-	got, err := newAdapter(t, runner).StartedTickets(context.Background(), ids(1, 2, 4, 5, 6))
+	got, err := newAdapter(t, runner).ImplementingTickets(context.Background())
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"1", "3"}; !slices.Equal(numbers(got), want) {
+		t.Fatalf("ImplementingTickets = %v, want %v", got, want)
+	}
+}
+
+func TestInReviewTickets_AC9_PRレビュー中のカードをnot_plannedで閉じたissueを除いて返す(t *testing.T) {
+	runner := &fakeRunner{outputs: []string{boardPage(t,
+		openIssue(1, "PRレビュー中"),
+		card{number: 2, column: "PRレビュー中", state: "CLOSED", reason: "COMPLETED"},
+		closedAsNotPlanned(3, "PRレビュー中"),
+		openIssue(4, "実装中"),
+	)}}
+
+	got, err := newAdapter(t, runner).InReviewTickets(context.Background())
 
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"1", "2"}; !slices.Equal(numbers(got), want) {
-		t.Fatalf("StartedTickets = %v, want %v", got, want)
+		t.Fatalf("InReviewTickets = %v, want %v", got, want)
 	}
 }
 
-func TestWaitingTickets_AC9_ボードが読めなければエラーを返す(t *testing.T) {
+func TestBoardQueries_AC9_ボードが読めなければエラーを返す(t *testing.T) {
 	failure := errors.New("gh: rate limited")
 	adapter := newAdapter(t, &fakeRunner{err: failure})
 
-	for name, query := range map[string]func(context.Context, []string) ([]port.TicketRef, error){
-		"WaitingTickets": adapter.WaitingTickets,
-		"StartedTickets": adapter.StartedTickets,
+	for name, query := range map[string]func(context.Context) ([]port.TicketRef, error){
+		"ReadyTickets":               adapter.ReadyTickets,
+		"QueuedTickets":              adapter.QueuedTickets,
+		"ImplementingTickets":        adapter.ImplementingTickets,
+		"InReviewTickets":            adapter.InReviewTickets,
+		"WithdrawnTickets":           adapter.WithdrawnTickets,
+		"NotPlannedUnstartedTickets": adapter.NotPlannedUnstartedTickets,
+		"NotPlannedStartedTickets":   adapter.NotPlannedStartedTickets,
 	} {
-		if _, err := query(context.Background(), ids(1)); !errors.Is(err, failure) {
+		if _, err := query(context.Background()); !errors.Is(err, failure) {
 			t.Errorf("%s error = %v, want the board error", name, err)
 		}
 	}
 }
 
-func TestNotPlannedTickets_AC5_not_plannedで閉じた登録済みのチケットを要対応を除きカードの列に関わらず返す(t *testing.T) {
+func TestNotPlannedStartedTickets_AC5_not_plannedで閉じた実装中かPRレビュー中のissueを要対応を除いて返す(t *testing.T) {
 	labeled := closedAsNotPlanned(2, "実装中")
 	labeled.labels = []string{"要対応"}
 	runner := &fakeRunner{outputs: []string{boardPage(t,
-		closedAsNotPlanned(1, "キュー済み"),
+		closedAsNotPlanned(1, "実装中"),
 		labeled,
 		card{number: 3, column: "PRレビュー中", state: "CLOSED", reason: "COMPLETED"},
-		closedAsNotPlanned(4, "実装対象外"),
-		closedAsNotPlanned(5, "実装待ち"),
+		closedAsNotPlanned(4, "キュー済み"),
+		closedAsNotPlanned(5, "実装対象外"),
 		closedAsNotPlanned(6, "PRレビュー中"),
+		openIssue(7, "実装中"),
 	)}}
 
-	got, err := newAdapter(t, runner).NotPlannedTickets(context.Background(), ids(1, 2, 3, 4, 6))
+	got, err := newAdapter(t, runner).NotPlannedStartedTickets(context.Background())
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"1", "4", "6"}; !slices.Equal(numbers(got), want) {
-		t.Fatalf("NotPlannedTickets = %v, want %v", got, want)
+	if want := []string{"1", "6"}; !slices.Equal(numbers(got), want) {
+		t.Fatalf("NotPlannedStartedTickets = %v, want %v", got, want)
 	}
 }
 
-func TestNotPlannedCards_AC5_not_plannedで閉じた未登録のissueを終わった列を除いて返す(t *testing.T) {
+func TestNotPlannedUnstartedTickets_AC5_not_plannedで閉じた開始前のissueを終わった列を除いて返す(t *testing.T) {
+	labeled := closedAsNotPlanned(8, "キュー済み")
+	labeled.labels = []string{"要対応"}
 	runner := &fakeRunner{outputs: []string{boardPage(t,
 		closedAsNotPlanned(1, "計画中"),
 		closedAsNotPlanned(2, "実装待ち"),
@@ -308,22 +323,25 @@ func TestNotPlannedCards_AC5_not_plannedで閉じた未登録のissueを終わ�
 		card{number: 5, column: "実装待ち", state: "CLOSED"},
 		closedAsNotPlanned(6, "キュー済み"),
 		closedAsNotPlanned(7, ""),
+		labeled,
+		closedAsNotPlanned(9, "実装中"),
+		closedAsNotPlanned(10, "PRレビュー中"),
 	)}}
 
-	got, err := newAdapter(t, runner).NotPlannedCards(context.Background(), ids(6))
+	got, err := newAdapter(t, runner).NotPlannedUnstartedTickets(context.Background())
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"1", "2", "7"}; !slices.Equal(numbers(got), want) {
-		t.Fatalf("NotPlannedCards = %v, want %v", got, want)
+	if want := []string{"1", "2", "6", "7", "8"}; !slices.Equal(numbers(got), want) {
+		t.Fatalf("NotPlannedUnstartedTickets = %v, want %v", got, want)
 	}
 }
 
 func TestReadyTickets_AC5_ボードの全ページからすべてのリポジトリのissueを読みfullDatabaseIdをIDにする(t *testing.T) {
 	runner := &fakeRunner{outputs: []string{firstBoardPage, secondBoardPage}}
 
-	got, err := newAdapter(t, runner).ReadyTickets(context.Background(), nil)
+	got, err := newAdapter(t, runner).ReadyTickets(context.Background())
 
 	if err != nil {
 		t.Fatal(err)
@@ -355,14 +373,14 @@ func TestReadyTickets_AC5_ボードが読めなければボード付きのエラ
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := newAdapter(t, tc.runner).ReadyTickets(context.Background(), nil)
+			_, err := newAdapter(t, tc.runner).ReadyTickets(context.Background())
 
 			if err == nil || !strings.Contains(err.Error(), tc.message) {
 				t.Fatalf("error = %v, want it to mention %q", err, tc.message)
 			}
 		})
 	}
-	if _, err := newAdapter(t, &fakeRunner{err: failure}).ReadyTickets(context.Background(), nil); !errors.Is(err, failure) {
+	if _, err := newAdapter(t, &fakeRunner{err: failure}).ReadyTickets(context.Background()); !errors.Is(err, failure) {
 		t.Fatalf("error = %v, want the gh error", err)
 	}
 }
@@ -472,37 +490,40 @@ func TestMark_AC5_更新の失敗を返す(t *testing.T) {
 	}
 }
 
-func TestHasFailure_AC5_issueに要対応ラベルが付いているかを答える(t *testing.T) {
+func TestClosedAsNotPlanned_AC5_issueがnot_plannedで閉じられているかを答える(t *testing.T) {
 	cases := map[string]struct {
 		output string
 		want   bool
 	}{
-		"付いている":  {`{"labels":[{"name":"bug"},{"name":"要対応"}]}`, true},
-		"付いていない": {`{"labels":[{"name":"bug"}]}`, false},
+		"not plannedで閉じた": {`{"state":"CLOSED","stateReason":"NOT_PLANNED"}`, true},
+		"完了で閉じた":          {`{"state":"CLOSED","stateReason":"COMPLETED"}`, false},
+		"open":            {`{"state":"OPEN","stateReason":""}`, false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			runner := &fakeRunner{outputs: []string{tc.output}}
 
-			got, err := newAdapter(t, runner).HasFailure(context.Background(), ticketOf(5))
+			got, err := newAdapter(t, runner).ClosedAsNotPlanned(context.Background(), ticketOf(5))
 
 			if err != nil || got != tc.want {
-				t.Fatalf("HasFailure = %v, %v; want %v", got, err, tc.want)
+				t.Fatalf("ClosedAsNotPlanned = %v, %v; want %v", got, err, tc.want)
 			}
-			if got := strings.Join(runner.commands[0].Args, " "); got != "issue view 5 --repo o/r --json labels" {
+			if got := strings.Join(runner.commands[0].Args, " "); got != "issue view 5 --repo o/r --json state,stateReason" {
 				t.Fatalf("args = %q", got)
 			}
 		})
 	}
 }
 
-func TestHasFailure_AC5_ghの失敗と不正なJSONをエラーにする(t *testing.T) {
+func TestClosedAsNotPlanned_AC5_ghの失敗と不正なJSONと未知の状態をエラーにする(t *testing.T) {
 	failure := errors.New("gh: not logged in")
-	if _, err := newAdapter(t, &fakeRunner{err: failure}).HasFailure(context.Background(), ticketOf(5)); !errors.Is(err, failure) {
+	if _, err := newAdapter(t, &fakeRunner{err: failure}).ClosedAsNotPlanned(context.Background(), ticketOf(5)); !errors.Is(err, failure) {
 		t.Fatalf("error = %v, want the gh error", err)
 	}
-	if _, err := newAdapter(t, &fakeRunner{outputs: []string{"not json"}}).HasFailure(context.Background(), ticketOf(5)); err == nil {
-		t.Fatal("HasFailure accepted invalid JSON")
+	for _, output := range []string{"not json", `{"state":"LOCKED"}`} {
+		if _, err := newAdapter(t, &fakeRunner{outputs: []string{output}}).ClosedAsNotPlanned(context.Background(), ticketOf(5)); err == nil || !strings.Contains(err.Error(), "o/r#5") {
+			t.Errorf("ClosedAsNotPlanned with %s = %v, want an error naming o/r#5", output, err)
+		}
 	}
 }
 
@@ -581,13 +602,12 @@ func TestNewColumns_AC5_前後の空白を除いて各段階の列を持つ(t *t
 	}
 }
 
-func TestReadyTickets_AC5_2つのリポジトリの同じ番号のissueを別のIDのチケットとして返し動いているものはIDで除く(t *testing.T) {
+func TestReadyTickets_AC5_2つのリポジトリの同じ番号のissueを別のIDのチケットとして返す(t *testing.T) {
 	app := card{number: 7, id: "3001", repo: "o/app", column: "実装待ち", state: "OPEN"}
 	web := card{number: 7, id: "4001", repo: "o/web", column: "実装待ち", state: "OPEN"}
-	running := card{number: 8, id: "5001", repo: "o/web", column: "実装待ち", state: "OPEN"}
-	adapter := newAdapter(t, &fakeRunner{outputs: []string{boardPage(t, app, web, running)}})
+	adapter := newAdapter(t, &fakeRunner{outputs: []string{boardPage(t, app, web)}})
 
-	got, err := adapter.ReadyTickets(context.Background(), []string{"5001", "7"})
+	got, err := adapter.ReadyTickets(context.Background())
 
 	if err != nil {
 		t.Fatal(err)
@@ -601,7 +621,7 @@ func TestReadyTickets_AC5_2つのリポジトリの同じ番号のissueを別の
 func TestReadyTickets_AC5_ボードのqueryでissueのfullDatabaseIdを読む(t *testing.T) {
 	runner := &fakeRunner{outputs: []string{boardPage(t)}}
 
-	if _, err := newAdapter(t, runner).ReadyTickets(context.Background(), nil); err != nil {
+	if _, err := newAdapter(t, runner).ReadyTickets(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(argValue(runner.commands[0], "query"), "fullDatabaseId") {
@@ -615,12 +635,12 @@ func TestReadyTickets_AC5_fullDatabaseIdは数のJSONでも読みなければエ
 {"id":"I5","fieldValueByName":{"name":"実装待ち"},"content":{` + id + `"number":5,"createdAt":"2026-12-01T00:00:00Z","state":"OPEN","repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[]}}}]}}}}}`
 	}
 
-	got, err := newAdapter(t, &fakeRunner{outputs: []string{page(`"fullDatabaseId":3912345678,`)}}).ReadyTickets(context.Background(), nil)
+	got, err := newAdapter(t, &fakeRunner{outputs: []string{page(`"fullDatabaseId":3912345678,`)}}).ReadyTickets(context.Background())
 	if err != nil || len(got) != 1 || got[0].ID != "3912345678" {
 		t.Fatalf("ReadyTickets = %+v, %v; want ID 3912345678", got, err)
 	}
 	for _, id := range []string{``, `"fullDatabaseId":null,`} {
-		if _, err := newAdapter(t, &fakeRunner{outputs: []string{page(id)}}).ReadyTickets(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "o/r#5") {
+		if _, err := newAdapter(t, &fakeRunner{outputs: []string{page(id)}}).ReadyTickets(context.Background()); err == nil || !strings.Contains(err.Error(), "o/r#5") {
 			t.Errorf("ReadyTickets with %q = %v, want an error naming o/r#5", id, err)
 		}
 	}
@@ -628,10 +648,10 @@ func TestReadyTickets_AC5_fullDatabaseIdは数のJSONでも読みなければエ
 
 func TestIssueCommands_AC5_ghのissueコマンドはチケットのリポジトリと番号を使う(t *testing.T) {
 	other := port.TicketRef{ID: "2009", Repository: "o/other", Number: 9}
-	runner := &fakeRunner{outputs: []string{`{"labels":[]}`, firstBoardPage, secondBoardPage, "", ""}}
+	runner := &fakeRunner{outputs: []string{`{"state":"OPEN"}`, firstBoardPage, secondBoardPage, "", ""}}
 	adapter := newAdapter(t, runner)
 
-	if _, err := adapter.HasFailure(context.Background(), other); err != nil {
+	if _, err := adapter.ClosedAsNotPlanned(context.Background(), other); err != nil {
 		t.Fatal(err)
 	}
 	if err := adapter.ReportFailure(context.Background(), other, "rejected"); err != nil {
@@ -639,7 +659,7 @@ func TestIssueCommands_AC5_ghのissueコマンドはチケットのリポジト�
 	}
 
 	got := commandArgs(slices.Concat(runner.commands[:1], runner.commands[3:]))
-	want := []string{"issue view 9 --repo o/other --json labels", "issue edit 9 --repo o/other --add-label 要対応", "issue comment 9 --repo o/other --body-file -"}
+	want := []string{"issue view 9 --repo o/other --json state,stateReason", "issue edit 9 --repo o/other --add-label 要対応", "issue comment 9 --repo o/other --body-file -"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("commands = %q, want %q", got, want)
 	}

@@ -27,8 +27,7 @@ const (
 	DefaultNotPlannedColumn   = "実装対象外"
 	DefaultFailureLabel       = "要対応"
 	DefaultMaxImplementing    = 3
-	DefaultReviewPollInterval = 3 * time.Minute
-	FailurePollInterval       = 5 * time.Minute
+	NotPlannedPollInterval    = time.Minute
 )
 
 type Config struct {
@@ -54,9 +53,8 @@ type Dispatch struct {
 }
 
 type Implement struct {
-	Model              string
-	ReviewPollInterval time.Duration
-	Permissions        claude.Permissions
+	Model       string
+	Permissions claude.Permissions
 }
 
 type file struct {
@@ -85,7 +83,9 @@ type file struct {
 		MaxImplementing *int `yaml:"maxImplementing"`
 	} `yaml:"dispatch"`
 	Implement struct {
-		Model              string   `yaml:"model"`
+		Model string `yaml:"model"`
+		// ReviewPollInterval is no longer used: the finish schedule reads
+		// the pull requests. It is read so that an old file still loads.
 		ReviewPollInterval string   `yaml:"reviewPollInterval"`
 		PermissionMode     string   `yaml:"permissionMode"`
 		AllowedTools       []string `yaml:"allowedTools"`
@@ -123,16 +123,6 @@ func newConfig(raw file) (Config, error) {
 	if maxImplementing < 1 {
 		return Config{}, fmt.Errorf("dispatch.maxImplementing must be at least 1, got %d", maxImplementing)
 	}
-	pollInterval := DefaultReviewPollInterval
-	if raw.Implement.ReviewPollInterval != "" {
-		pollInterval, err = time.ParseDuration(raw.Implement.ReviewPollInterval)
-		if err != nil {
-			return Config{}, fmt.Errorf("implement.reviewPollInterval: %w", err)
-		}
-		if pollInterval <= 0 {
-			return Config{}, fmt.Errorf("implement.reviewPollInterval must be positive, got %s", pollInterval)
-		}
-	}
 	permissions, err := newPermissions(raw)
 	if err != nil {
 		return Config{}, err
@@ -140,7 +130,7 @@ func newConfig(raw file) (Config, error) {
 	return Config{
 		Tickets:   tickets,
 		Dispatch:  Dispatch{MaxImplementing: maxImplementing},
-		Implement: Implement{Model: strings.TrimSpace(raw.Implement.Model), ReviewPollInterval: pollInterval, Permissions: permissions},
+		Implement: Implement{Model: strings.TrimSpace(raw.Implement.Model), Permissions: permissions},
 	}, nil
 }
 

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/hgsg11/paracell-factory/internal/activity"
-	temporaladapter "github.com/hgsg11/paracell-factory/internal/adapter/temporal"
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
 	factoryworkflow "github.com/hgsg11/paracell-factory/internal/workflow"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -18,11 +17,17 @@ import (
 )
 
 const (
-	EnqueueScheduleID  = "paracell-enqueue"
-	DispatchScheduleID = "paracell-dispatch"
-	enqueueEvery       = 5 * time.Minute
-	dispatchEvery      = time.Hour
-	heartbeatInterval  = 10 * time.Second
+	EnqueueScheduleID    = "paracell-enqueue"
+	DispatchScheduleID   = "paracell-dispatch"
+	FinishScheduleID     = "paracell-finish"
+	WithdrawScheduleID   = "paracell-withdraw"
+	NotPlannedScheduleID = "paracell-not-planned"
+	enqueueEvery         = 5 * time.Minute
+	dispatchEvery        = 30 * time.Second
+	finishEvery          = time.Minute
+	withdrawEvery        = time.Minute
+	notPlannedEvery      = time.Minute
+	heartbeatInterval    = 10 * time.Second
 )
 
 type Options struct {
@@ -42,16 +47,15 @@ func NewWorker(ctx context.Context, c client.Client, options Options, ports Port
 	flows := factoryworkflow.Workflows{Settings: options.Settings}
 	w.RegisterWorkflowWithOptions(flows.Enqueue, workflow.RegisterOptions{Name: factoryworkflow.EnqueueWorkflowName})
 	w.RegisterWorkflowWithOptions(flows.Dispatch, workflow.RegisterOptions{Name: factoryworkflow.DispatchWorkflowName})
-	w.RegisterWorkflowWithOptions(flows.DispatchTick, workflow.RegisterOptions{Name: factoryworkflow.DispatchTickWorkflowName})
-	w.RegisterWorkflowWithOptions(flows.Ticket, workflow.RegisterOptions{Name: factoryworkflow.TicketWorkflowName})
 	w.RegisterWorkflowWithOptions(flows.Implement, workflow.RegisterOptions{Name: factoryworkflow.ImplementWorkflowName})
+	w.RegisterWorkflowWithOptions(flows.Finish, workflow.RegisterOptions{Name: factoryworkflow.FinishWorkflowName})
+	w.RegisterWorkflowWithOptions(flows.Withdraw, workflow.RegisterOptions{Name: factoryworkflow.WithdrawWorkflowName})
+	w.RegisterWorkflowWithOptions(flows.NotPlanned, workflow.RegisterOptions{Name: factoryworkflow.NotPlannedWorkflowName})
 	w.RegisterActivity(&activity.Activities{
 		Paracell:          ports.Paracell,
 		TicketTracker:     ports.TicketTracker,
 		CodeReview:        ports.CodeReview,
 		Agent:             ports.Agent,
-		Events:            temporaladapter.EventAdapter{Client: c, TaskQueue: options.TaskQueue},
-		Running:           temporaladapter.RunningTicketsAdapter{Client: c},
 		HeartbeatInterval: heartbeatInterval,
 	})
 	if err := ensureSchedules(ctx, c.ScheduleClient(), options.TaskQueue); err != nil {
@@ -63,7 +67,10 @@ func NewWorker(ctx context.Context, c client.Client, options Options, ports Port
 func scheduleOptions(taskQueue string) []client.ScheduleOptions {
 	return []client.ScheduleOptions{
 		newScheduleOptions(EnqueueScheduleID, enqueueEvery, factoryworkflow.EnqueueWorkflowID, factoryworkflow.EnqueueWorkflowName, taskQueue),
-		newScheduleOptions(DispatchScheduleID, dispatchEvery, factoryworkflow.DispatchTickWorkflowID, factoryworkflow.DispatchTickWorkflowName, taskQueue),
+		newScheduleOptions(DispatchScheduleID, dispatchEvery, factoryworkflow.DispatchWorkflowID, factoryworkflow.DispatchWorkflowName, taskQueue),
+		newScheduleOptions(FinishScheduleID, finishEvery, factoryworkflow.FinishWorkflowID, factoryworkflow.FinishWorkflowName, taskQueue),
+		newScheduleOptions(WithdrawScheduleID, withdrawEvery, factoryworkflow.WithdrawWorkflowID, factoryworkflow.WithdrawWorkflowName, taskQueue),
+		newScheduleOptions(NotPlannedScheduleID, notPlannedEvery, factoryworkflow.NotPlannedWorkflowID, factoryworkflow.NotPlannedWorkflowName, taskQueue),
 	}
 }
 

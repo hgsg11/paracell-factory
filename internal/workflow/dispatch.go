@@ -1,51 +1,35 @@
 package workflow
 
 import (
+	"errors"
+	"fmt"
+
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
-	"github.com/hgsg11/paracell-factory/internal/workflow/event"
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 )
 
-func (w Workflows) Dispatch(ctx workflow.Context, _ event.Event) error {
-	triggers := []workflow.ReceiveChannel{
-		workflow.GetSignalChannel(ctx, EventTicketFinished),
-		workflow.GetSignalChannel(ctx, EventDispatchRequested),
-	}
-	receivedTriggers(triggers)
-	for {
-		if err := w.startWaitingTickets(ctx); err != nil {
-			return err
-		}
-		if !receivedTriggers(triggers) {
-			return nil
-		}
-	}
-}
-
-func (w Workflows) DispatchTick(ctx workflow.Context) error {
-	return publish(ctx, EventDispatchRequested, port.TicketRef{})
-}
-
-func (w Workflows) startWaitingTickets(ctx workflow.Context) error {
-	var running []string
-	if err := workflow.ExecuteActivity(portContext(ctx), activities.RunningTickets).Get(ctx, &running); err != nil {
+// Dispatch starts as many queued tickets as there are free slots, in the
+// order of the queued column. A free slot is the limit minus the cards in the
+// implementing column. For each one it runs paracell start, moves the card to
+// the implementing column, and starts the ticket's implement workflow, which
+// it neither waits for nor remembers.
+func (w Workflows) Dispatch(ctx workflow.Context) error {
+	var implementing []port.TicketRef
+	if err := workflow.ExecuteActivity(portContext(ctx), activities.ImplementingTickets).Get(ctx, &implementing); err != nil {
 		return err
 	}
-	var started []port.TicketRef
-	if err := workflow.ExecuteActivity(portContext(ctx), activities.StartedTickets, running).Get(ctx, &started); err != nil {
+	free := w.Settings.MaxImplementing - len(implementing)
+	if free <= 0 {
+		return nil
+	}
+	var queued []port.TicketRef
+	if err := workflow.ExecuteActivity(portContext(ctx), activities.QueuedTickets).Get(ctx, &queued); err != nil {
 		return err
 	}
-	var waiting []port.TicketRef
-	if err := workflow.ExecuteActivity(portContext(ctx), activities.WaitingTickets, running).Get(ctx, &waiting); err != nil {
-		return err
-	}
-	for _, ticket := range started {
-		if err := signalRunningTicket(ctx, EventTicketStarted, ticket); err != nil {
-			return err
-		}
-	}
-	free := w.Settings.MaxImplementing - len(started)
-	for _, ticket := range waiting {
+	var failures []error
+	for _, ticket := range queued {
 		if free <= 0 {
 			break
 		}
@@ -54,20 +38,43 @@ func (w Workflows) startWaitingTickets(ctx workflow.Context) error {
 			continue
 		}
 		free--
-		if err := publish(ctx, EventTicketStarted, ticket); err != nil {
-			return err
+		if err := mark(ctx, activities.MarkImplementing, ticket, "implementing"); err != nil {
+			failures = append(failures, err)
+			continue
 		}
+		if err := startImplement(ctx, ticket); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// startImplement starts the implement workflow of the ticket on its own: it
+// waits only until the workflow has started, and the workflow keeps running
+// after dispatch ends. The workflow ID keeps a second one from starting while
+// the first runs.
+func startImplement(ctx workflow.Context, ticket port.TicketRef) error {
+	childCtx := workflow.WithChildOptions(ctx, implementOptions(ticket))
+	child := workflow.ExecuteChildWorkflow(childCtx, ImplementWorkflowName, ticket)
+	err := child.GetChildWorkflowExecution().Get(ctx, nil)
+	var alreadyStarted *temporal.ChildWorkflowExecutionAlreadyStartedError
+	if errors.As(err, &alreadyStarted) {
+		workflow.GetLogger(ctx).Info("implement workflow is already running", "ticket", ticket.ID, "issue", IssueReference(ticket))
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("start the implement workflow of %s: %w", describe(ticket), err)
 	}
 	return nil
 }
 
-func receivedTriggers(triggers []workflow.ReceiveChannel) bool {
-	received := false
-	for _, trigger := range triggers {
-		var signaled event.Event
-		for trigger.ReceiveAsync(&signaled) {
-			received = true
-		}
+// implementOptions abandons the implement workflow when dispatch ends, so
+// that it runs on its own, and puts the issue in its memo so that a person can
+// tell the issue in temporal workflow list.
+func implementOptions(ticket port.TicketRef) workflow.ChildWorkflowOptions {
+	return workflow.ChildWorkflowOptions{
+		WorkflowID:        ImplementWorkflowID(ticket.ID),
+		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_ABANDON,
+		Memo:              map[string]any{ImplementMemoIssue: IssueReference(ticket)},
 	}
-	return received
 }

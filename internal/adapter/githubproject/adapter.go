@@ -209,14 +209,16 @@ type board struct {
 	items     []boardItemRecord
 }
 
-func (a Adapter) ReadyTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
+// ReadyTickets returns the open issues in the ready column without the
+// failure label, oldest first.
+func (a Adapter) ReadyTickets(ctx context.Context) ([]port.TicketRef, error) {
 	issues, err := a.boardIssues(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var ready []boardIssue
 	for _, issue := range issues {
-		if issue.state == issueOpen && issue.column == a.Columns.ready && !slices.Contains(running, issue.ticket.ID) && !a.isFailed(issue.labels) {
+		if issue.state == issueOpen && issue.column == a.Columns.ready && !a.isFailed(issue.labels) {
 			ready = append(ready, issue)
 		}
 	}
@@ -230,83 +232,95 @@ func (a Adapter) ReadyTickets(ctx context.Context, running []string) ([]port.Tic
 	return tickets, nil
 }
 
-func (a Adapter) WaitingTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
-	return a.runningInColumns(ctx, running, a.Columns.queued)
+// QueuedTickets returns the open issues in the queued column in board order.
+func (a Adapter) QueuedTickets(ctx context.Context) ([]port.TicketRef, error) {
+	return a.ticketsWhere(ctx, func(issue boardIssue) bool {
+		return issue.state == issueOpen && issue.column == a.Columns.queued
+	})
 }
 
-func (a Adapter) StartedTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
-	return a.runningInColumns(ctx, running, a.Columns.implementing, a.Columns.inReview)
+// ImplementingTickets returns every card in the implementing column, whatever
+// the state of its issue: each one holds a started Cell.
+func (a Adapter) ImplementingTickets(ctx context.Context) ([]port.TicketRef, error) {
+	return a.ticketsWhere(ctx, func(issue boardIssue) bool {
+		return issue.column == a.Columns.implementing
+	})
 }
 
-func (a Adapter) runningInColumns(ctx context.Context, running []string, columns ...string) ([]port.TicketRef, error) {
+// InReviewTickets returns the cards in the in-review column whose issue is
+// not closed as not planned. Merging a pull request that closes the issue
+// closes it as completed, so a closed issue is still in review.
+func (a Adapter) InReviewTickets(ctx context.Context) ([]port.TicketRef, error) {
+	return a.ticketsWhere(ctx, func(issue boardIssue) bool {
+		return issue.state != issueClosedAsNotPlanned && issue.column == a.Columns.inReview
+	})
+}
+
+// WithdrawnTickets returns the open issues that a person moved back to the
+// planning or not-planned column.
+func (a Adapter) WithdrawnTickets(ctx context.Context) ([]port.TicketRef, error) {
+	return a.ticketsWhere(ctx, func(issue boardIssue) bool {
+		return issue.state == issueOpen && (issue.column == a.Columns.planning || issue.column == a.Columns.notPlanned)
+	})
+}
+
+// NotPlannedUnstartedTickets returns the issues closed as not planned whose
+// card is in none of the done, not-planned, implementing, and in-review
+// columns.
+func (a Adapter) NotPlannedUnstartedTickets(ctx context.Context) ([]port.TicketRef, error) {
+	return a.ticketsWhere(ctx, func(issue boardIssue) bool {
+		return issue.state == issueClosedAsNotPlanned && !a.isFinished(issue.column) && !a.isStarted(issue.column)
+	})
+}
+
+// NotPlannedStartedTickets returns the issues closed as not planned whose card
+// is in the implementing or in-review column and that carry no failure label.
+func (a Adapter) NotPlannedStartedTickets(ctx context.Context) ([]port.TicketRef, error) {
+	return a.ticketsWhere(ctx, func(issue boardIssue) bool {
+		return issue.state == issueClosedAsNotPlanned && a.isStarted(issue.column) && !a.isFailed(issue.labels)
+	})
+}
+
+func (a Adapter) ClosedAsNotPlanned(ctx context.Context, ticket port.TicketRef) (bool, error) {
+	issue := issueName(ticket)
+	output, err := a.Runner.Output(ctx, command.Command{Name: "gh", Args: issueArgs(ticket, "view", "--json", "state,stateReason")})
+	if err != nil {
+		return false, fmt.Errorf("view issue %s: %w", issue, err)
+	}
+	var record struct {
+		State       string `json:"state"`
+		StateReason string `json:"stateReason"`
+	}
+	if err := json.Unmarshal([]byte(output), &record); err != nil {
+		return false, fmt.Errorf("read issue %s: %w", issue, err)
+	}
+	state, err := newIssueState(record.State, record.StateReason)
+	if err != nil {
+		return false, fmt.Errorf("read issue %s: %w", issue, err)
+	}
+	return state == issueClosedAsNotPlanned, nil
+}
+
+func (a Adapter) ticketsWhere(ctx context.Context, matches func(boardIssue) bool) ([]port.TicketRef, error) {
 	issues, err := a.boardIssues(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var found []port.TicketRef
 	for _, issue := range issues {
-		if slices.Contains(running, issue.ticket.ID) && slices.Contains(columns, issue.column) {
+		if matches(issue) {
 			found = append(found, issue.ticket)
 		}
 	}
 	return found, nil
 }
 
-func (a Adapter) WithdrawnTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
-	issues, err := a.boardIssues(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var withdrawn []port.TicketRef
-	for _, issue := range issues {
-		if issue.state == issueOpen && slices.Contains(running, issue.ticket.ID) && (issue.column == a.Columns.planning || issue.column == a.Columns.notPlanned) {
-			withdrawn = append(withdrawn, issue.ticket)
-		}
-	}
-	return withdrawn, nil
+func (a Adapter) isStarted(column string) bool {
+	return column == a.Columns.implementing || column == a.Columns.inReview
 }
 
-func (a Adapter) NotPlannedTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
-	issues, err := a.boardIssues(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var notPlanned []port.TicketRef
-	for _, issue := range issues {
-		if issue.state == issueClosedAsNotPlanned && slices.Contains(running, issue.ticket.ID) && !a.isFailed(issue.labels) {
-			notPlanned = append(notPlanned, issue.ticket)
-		}
-	}
-	return notPlanned, nil
-}
-
-func (a Adapter) NotPlannedCards(ctx context.Context, running []string) ([]port.TicketRef, error) {
-	issues, err := a.boardIssues(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var notPlanned []port.TicketRef
-	for _, issue := range issues {
-		if issue.state == issueClosedAsNotPlanned && !slices.Contains(running, issue.ticket.ID) && issue.column != a.Columns.done && issue.column != a.Columns.notPlanned {
-			notPlanned = append(notPlanned, issue.ticket)
-		}
-	}
-	return notPlanned, nil
-}
-
-func (a Adapter) HasFailure(ctx context.Context, ticket port.TicketRef) (bool, error) {
-	issue := issueName(ticket)
-	output, err := a.Runner.Output(ctx, command.Command{Name: "gh", Args: issueArgs(ticket, "view", "--json", "labels")})
-	if err != nil {
-		return false, fmt.Errorf("view issue %s: %w", issue, err)
-	}
-	var record struct {
-		Labels []labelRecord `json:"labels"`
-	}
-	if err := json.Unmarshal([]byte(output), &record); err != nil {
-		return false, fmt.Errorf("read issue %s: %w", issue, err)
-	}
-	return a.isFailed(labelNames(record.Labels)), nil
+func (a Adapter) isFinished(column string) bool {
+	return column == a.Columns.done || column == a.Columns.notPlanned
 }
 
 func (a Adapter) MarkQueued(ctx context.Context, ticket port.TicketRef) error {

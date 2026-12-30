@@ -194,12 +194,32 @@ func TestReadme_チケットのIDと入れ替えの手順を書いている(t *t
 	ids := section(readme, "## チケットの ID\n")
 	migration := section(readme, "## issue の番号を ID にしていた factory から移る\n")
 
-	for _, fragment := range []string{"`fullDatabaseId`", "`ticket-<ID>`", "memo", "temporal workflow list", "<owner>/<repo>#<番号>"} {
+	for _, fragment := range []string{"`fullDatabaseId`", "`implement-<ID>`", "memo", "temporal workflow list", "<owner>/<repo>#<番号>"} {
 		if !strings.Contains(ids, fragment) {
 			t.Errorf("the ticket ID section does not contain %q", fragment)
 		}
 	}
 	for _, fragment := range []string{"temporal workflow terminate", "paracell done", "paracell dequeue", "`tickets.repository`"} {
+		if !strings.Contains(migration, fragment) {
+			t.Errorf("the migration section does not contain %q", fragment)
+		}
+	}
+}
+
+func TestReadme_ボードだけに状態を持たせるworkflowと入れ替えの手順を書いている(t *testing.T) {
+	content, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readme := string(content)
+	migration := section(readme, "## `ticket-<ID>` とイベントでつないでいた factory から移る\n")
+
+	for _, schedule := range []string{"`paracell-enqueue`", "`paracell-dispatch`", "`paracell-finish`", "`paracell-withdraw`", "`paracell-not-planned`"} {
+		if !strings.Contains(readme, schedule) {
+			t.Errorf("README does not mention schedule %s", schedule)
+		}
+	}
+	for _, fragment := range []string{"temporal workflow terminate", "temporal schedule delete --schedule-id paracell-dispatch", "`implement.reviewPollInterval`"} {
 		if !strings.Contains(migration, fragment) {
 			t.Errorf("the migration section does not contain %q", fragment)
 		}

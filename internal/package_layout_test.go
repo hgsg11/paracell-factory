@@ -196,6 +196,39 @@ func TestFactory_AC3_状態を持つ型とSearch_Attributeとqueryがfactoryの�
 	}
 }
 
+func TestFactory_AC2_ワークフロー同士はシグナルでつながずfactoryは状態を持つパッケージを持たない(t *testing.T) {
+	signalCalls := map[string]bool{"GetSignalChannel": true, "SignalWorkflow": true, "SignalWithStartWorkflow": true, "SignalExternalWorkflow": true}
+	parsed := 0
+	err := filepath.WalkDir(moduleRoot, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") {
+			return err
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			return err
+		}
+		parsed++
+		ast.Inspect(file, func(node ast.Node) bool {
+			if ident, ok := node.(*ast.Ident); ok && signalCalls[ident.Name] {
+				t.Errorf("%s uses %s; a workflow reaches another only by starting it with its input", path, ident.Name)
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed == 0 {
+		t.Fatal("no Go files were parsed in the factory module")
+	}
+	for _, removed := range []string{filepath.Join("workflow", "event"), filepath.Join("workflow", "execution"), filepath.Join("adapter", "temporal")} {
+		if _, err := os.Stat(removed); !os.IsNotExist(err) {
+			t.Errorf("internal/%s exists (stat error: %v); the board is the only record of a ticket's status", removed, err)
+		}
+	}
+}
+
 func TestFactory_AC5_factoryはTemporalを使う(t *testing.T) {
 	imports := goFileImports(t, moduleRoot)
 	for _, imported := range imports {

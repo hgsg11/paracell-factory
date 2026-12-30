@@ -1,17 +1,23 @@
 package workflow_test
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
 	factoryworkflow "github.com/hgsg11/paracell-factory/internal/workflow"
-	"go.temporal.io/sdk/converter"
-	"go.temporal.io/sdk/workflow"
+	temporalactivity "go.temporal.io/sdk/activity"
 )
 
-func TestImplement_AC4_Cellでagentを動かしPRを返しボードには触らない(t *testing.T) {
+func openPullRequest(fakes factoryFakes) {
+	fakes.codeReview.lookup = port.PullRequestLookup{Found: true, Repository: testRepository, Number: 77}
+}
+
+func TestImplement_AC4_Cellでagentを動かしPRができたらカードをPRレビュー中にする(t *testing.T) {
 	fakes := newFakes()
 	openPullRequest(fakes)
 	env := newEnvironment(t, testSettings(), fakes)
@@ -19,54 +25,105 @@ func TestImplement_AC4_Cellでagentを動かしPRを返しボードには触ら�
 	env.ExecuteWorkflow(factoryworkflow.ImplementWorkflowName, ref("71"))
 
 	requireCompleted(t, env)
-	var lookup port.PullRequestLookup
-	if err := env.GetWorkflowResult(&lookup); err != nil {
-		t.Fatal(err)
-	}
-	if !lookup.Found || lookup.Number != 77 {
-		t.Fatalf("pull request = %+v, want #77", lookup)
-	}
 	want := port.ImplementRequest{Ticket: ref("71"), Model: "opus", Attempt: 1}
 	if !slices.Equal(fakes.agent.implements, []port.ImplementRequest{want}) {
 		t.Fatalf("implement requests = %+v, want %+v", fakes.agent.implements, want)
 	}
-	if marks := fakes.tracker.statuses("71"); len(marks) != 0 {
-		t.Fatalf("marks = %v, want none: the caller moves the card", marks)
+	if marks := fakes.tracker.statuses("71"); !slices.Equal(marks, []string{"InReview"}) {
+		t.Fatalf("marks = %v, want [InReview]", marks)
 	}
 }
 
-func TestImplement_AC4_agentがPRを作らなければエラーにする(t *testing.T) {
+func TestImplement_AC4_agentがPRを作らなければカードを動かさずエラーにする(t *testing.T) {
 	fakes := newFakes()
 	env := newEnvironment(t, testSettings(), fakes)
 
 	env.ExecuteWorkflow(factoryworkflow.ImplementWorkflowName, ref("72"))
 
-	if !env.IsWorkflowCompleted() {
-		t.Fatal("workflow did not complete")
-	}
-	if err := env.GetWorkflowError(); err == nil || !strings.Contains(err.Error(), "issue o/app#72 (ticket 72): the agent finished without opening a pull request") {
+	if err := requireFailed(t, env); !strings.Contains(err.Error(), "issue o/app#72 (ticket 72): the agent finished without opening a pull request") {
 		t.Fatalf("workflow error = %v, want the missing pull request", err)
+	}
+	if marks := fakes.tracker.statuses("72"); len(marks) != 0 {
+		t.Fatalf("marks = %v, want none: the card stays implementing", marks)
 	}
 }
 
-func TestTicket_AC4_開始したらimplement_IDのimplementワークフローを子として呼ぶ(t *testing.T) {
+func TestImplement_AC4_agentが失敗し続けたらカードを動かさずエラーにする(t *testing.T) {
 	fakes := newFakes()
 	openPullRequest(fakes)
-	fakes.codeReview.states = []port.PullRequestState{port.PullRequestMerged}
+	fakes.agent.failures = 3
 	env := newEnvironment(t, testSettings(), fakes)
-	signalStarted(env, "73")
-	var children []string
-	env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
-		children = append(children, info.WorkflowType.Name+" "+info.WorkflowExecution.ID)
+
+	env.ExecuteWorkflow(factoryworkflow.ImplementWorkflowName, ref("73"))
+
+	if err := requireFailed(t, env); !strings.Contains(err.Error(), "agent for issue o/app#73 (ticket 73)") {
+		t.Fatalf("workflow error = %v, want the agent error", err)
+	}
+	if marks := fakes.tracker.statuses("73"); len(marks) != 0 {
+		t.Fatalf("marks = %v, want none", marks)
+	}
+}
+
+// pollingSettings polls the issue every few milliseconds: the test
+// environment does not skip time while an activity runs.
+func pollingSettings() factoryworkflow.Settings {
+	settings := testSettings()
+	settings.NotPlannedPollInterval = 20 * time.Millisecond
+	return settings
+}
+
+func TestImplement_AC4_issueがnot_plannedで閉じられたらagentを止めカードを動かさずに終わる(t *testing.T) {
+	fakes := newFakes()
+	openPullRequest(fakes)
+	fakes.agent.onImplement = func(ctx context.Context) error {
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			fakes.tracker.closeAsNotPlanned("74")
+		}()
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	env := newEnvironment(t, pollingSettings(), fakes)
+	var canceled []string
+	env.SetOnActivityCanceledListener(func(info *temporalactivity.Info) {
+		canceled = append(canceled, info.ActivityType.Name)
 	})
 
-	env.ExecuteWorkflow(factoryworkflow.TicketWorkflowName, enqueuedEvent("73"))
+	env.ExecuteWorkflow(factoryworkflow.ImplementWorkflowName, ref("74"))
 
 	requireCompleted(t, env)
-	if want := []string{"implement implement-73"}; !slices.Equal(children, want) {
-		t.Fatalf("child workflows = %v, want %v", children, want)
+	if !slices.Contains(canceled, "Implement") {
+		t.Fatalf("canceled activities = %v, want the running Implement agent canceled", canceled)
 	}
-	if want := []string{"Queued", "Implementing", "InReview", "Done"}; !slices.Equal(fakes.tracker.statuses("73"), want) {
-		t.Fatalf("marks = %v, want %v", fakes.tracker.statuses("73"), want)
+	if marks := fakes.tracker.statuses("74"); len(marks) != 0 {
+		t.Fatalf("marks = %v, want none: not-planned moves the card", marks)
+	}
+	if fakes.tracker.closedChecks < 2 {
+		t.Fatalf("closed checks = %d, want one per poll interval until the issue is closed", fakes.tracker.closedChecks)
+	}
+}
+
+func TestImplement_AC4_issueが読めなくてもagentを止めずに続ける(t *testing.T) {
+	fakes := newFakes()
+	openPullRequest(fakes)
+	fakes.tracker.closedCheckErr = errors.New("gh: rate limited")
+	fakes.agent.onImplement = func(ctx context.Context) error {
+		select {
+		case <-time.After(200 * time.Millisecond):
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	env := newEnvironment(t, pollingSettings(), fakes)
+
+	env.ExecuteWorkflow(factoryworkflow.ImplementWorkflowName, ref("75"))
+
+	requireCompleted(t, env)
+	if fakes.tracker.closedChecks < 2 {
+		t.Fatalf("closed checks = %d, want polls to go on after a failed read", fakes.tracker.closedChecks)
+	}
+	if marks := fakes.tracker.statuses("75"); !slices.Equal(marks, []string{"InReview"}) {
+		t.Fatalf("marks = %v, want [InReview]", marks)
 	}
 }

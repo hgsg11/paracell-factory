@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -23,12 +22,6 @@ type Adapter struct {
 
 var _ port.CodeReviewPort = Adapter{}
 
-type pullRequestRecord struct {
-	Number int    `json:"number"`
-	URL    string `json:"url"`
-	State  string `json:"state"`
-}
-
 type pullRequestListRecord struct {
 	Number      int    `json:"number"`
 	URL         string `json:"url"`
@@ -41,27 +34,10 @@ type pullRequestListRecord struct {
 // is the one whose head branch ends with the ticket ID. The factory does not
 // know the prefix or the Cell directory. More than one is an error.
 func (a Adapter) FindPullRequest(ctx context.Context, ticket port.TicketRef) (port.PullRequestLookup, error) {
-	name := fmt.Sprintf("%s#%d (ticket %s)", ticket.Repository, ticket.Number, ticket.ID)
-	output, err := a.Runner.Output(ctx, command.Command{Name: "gh", Args: []string{
-		"pr", "list", "--repo", ticket.Repository, "--state", "open", "--limit", "1000", "--json", "number,url,headRefName",
-	}})
+	name := ticketName(ticket)
+	found, err := a.ticketPullRequests(ctx, ticket, "open")
 	if err != nil {
-		return port.PullRequestLookup{}, fmt.Errorf("list pull requests for %s: %w", name, err)
-	}
-	var records []pullRequestListRecord
-	if err := json.Unmarshal([]byte(output), &records); err != nil {
-		return port.PullRequestLookup{}, fmt.Errorf("read pull requests for %s: %w", name, err)
-	}
-	var found []port.PullRequestLookup
-	for _, record := range records {
-		if !isTicketBranch(record.HeadRefName, ticket.ID) {
-			continue
-		}
-		repository, err := repositoryOf(record.URL)
-		if err != nil {
-			return port.PullRequestLookup{}, fmt.Errorf("read pull requests for %s: %w", name, err)
-		}
-		found = append(found, port.PullRequestLookup{Found: true, Repository: repository, Number: record.Number})
+		return port.PullRequestLookup{}, err
 	}
 	switch len(found) {
 	case 0:
@@ -75,6 +51,47 @@ func (a Adapter) FindPullRequest(ctx context.Context, ticket port.TicketRef) (po
 		}
 		return port.PullRequestLookup{}, fmt.Errorf("%s has %d open pull requests (%s); a ticket has one", name, len(found), strings.Join(numbers, ", "))
 	}
+}
+
+// MergedPullRequest looks for a merged pull request of the ticket the same
+// way as FindPullRequest. A ticket is done once one of its pull requests is
+// merged, so it returns the first one it finds.
+func (a Adapter) MergedPullRequest(ctx context.Context, ticket port.TicketRef) (port.PullRequestLookup, error) {
+	found, err := a.ticketPullRequests(ctx, ticket, "merged")
+	if err != nil || len(found) == 0 {
+		return port.PullRequestLookup{}, err
+	}
+	return found[0], nil
+}
+
+func (a Adapter) ticketPullRequests(ctx context.Context, ticket port.TicketRef, state string) ([]port.PullRequestLookup, error) {
+	name := ticketName(ticket)
+	output, err := a.Runner.Output(ctx, command.Command{Name: "gh", Args: []string{
+		"pr", "list", "--repo", ticket.Repository, "--state", state, "--limit", "1000", "--json", "number,url,headRefName",
+	}})
+	if err != nil {
+		return nil, fmt.Errorf("list pull requests for %s: %w", name, err)
+	}
+	var records []pullRequestListRecord
+	if err := json.Unmarshal([]byte(output), &records); err != nil {
+		return nil, fmt.Errorf("read pull requests for %s: %w", name, err)
+	}
+	var found []port.PullRequestLookup
+	for _, record := range records {
+		if !isTicketBranch(record.HeadRefName, ticket.ID) {
+			continue
+		}
+		repository, err := repositoryOf(record.URL)
+		if err != nil {
+			return nil, fmt.Errorf("read pull requests for %s: %w", name, err)
+		}
+		found = append(found, port.PullRequestLookup{Found: true, Repository: repository, Number: record.Number})
+	}
+	return found, nil
+}
+
+func ticketName(ticket port.TicketRef) string {
+	return fmt.Sprintf("%s#%d (ticket %s)", ticket.Repository, ticket.Number, ticket.ID)
 }
 
 // isTicketBranch reports whether the branch is <prefix><ticket-id>. The
@@ -104,21 +121,4 @@ func repositoryOf(pullRequestURL string) (string, error) {
 		return "", fmt.Errorf("pull request url %q is not .../<owner>/<repo>/pull/<number>", pullRequestURL)
 	}
 	return segments[0] + "/" + segments[1], nil
-}
-
-func (a Adapter) PullRequestState(ctx context.Context, repository string, number int) (port.PullRequestState, error) {
-	name := fmt.Sprintf("%s#%d", repository, number)
-	output, err := a.Runner.Output(ctx, command.Command{Name: "gh", Args: []string{"pr", "view", strconv.Itoa(number), "--repo", repository, "--json", "state"}})
-	if err != nil {
-		return "", fmt.Errorf("view pull request %s: %w", name, err)
-	}
-	var record pullRequestRecord
-	if err := json.Unmarshal([]byte(output), &record); err != nil {
-		return "", fmt.Errorf("read pull request %s: %w", name, err)
-	}
-	state, err := port.NewPullRequestState(record.State)
-	if err != nil {
-		return "", fmt.Errorf("read pull request %s: %w", name, err)
-	}
-	return state, nil
 }
