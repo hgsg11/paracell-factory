@@ -1,11 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/hgsg11/paracell-factory/internal/adapter/claude"
+	"github.com/hgsg11/paracell-factory/internal/adapter/eventlog"
+	"github.com/hgsg11/paracell-factory/internal/domain/port"
+	"go.temporal.io/sdk/log"
 )
 
 func TestParseConnection_フラグで接続先を受け取る(t *testing.T) {
@@ -202,6 +210,55 @@ func TestReadme_チケットのIDと入れ替えの手順を書いている(t *t
 	for _, fragment := range []string{"temporal workflow terminate", "paracell done", "paracell dequeue", "`tickets.repository`"} {
 		if !strings.Contains(migration, fragment) {
 			t.Errorf("the migration section does not contain %q", fragment)
+		}
+	}
+}
+
+func TestRunLog_AC6_チケットのイベントとagentのログのパスを出す(t *testing.T) {
+	root := t.TempDir()
+	store := newLogStore(root)
+	agentLog, err := store.ImplementLog("7001", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentLog.Close()
+	eventlog.NewLogger(store, log.NewStructuredLogger(slog.New(slog.DiscardHandler))).Info("ticket started", "result", "started", "workflow", "dispatch", "ticket", "7001")
+	var stdout bytes.Buffer
+
+	if err := runLog(&stdout, []string{"7001"}, root); err != nil {
+		t.Fatal(err)
+	}
+
+	output := stdout.String()
+	for _, part := range []string{`"event":"ticket started"`, `"session":"` + claude.SessionID(port.TicketRef{ID: "7001"}) + `"`, filepath.Join(eventlog.Dir(root), "tickets", "7001", "implement-1.jsonl")} {
+		if !strings.Contains(output, part) {
+			t.Errorf("output does not contain %q:\n%s", part, output)
+		}
+	}
+}
+
+func TestRun_AC6_logはチケットIDがひとつでなければusageのエラーにしログがなければエラーにする(t *testing.T) {
+	root := t.TempDir()
+	for _, args := range [][]string{{"log"}, {"log", "1", "2"}, {"log", ""}} {
+		if err := run(context.Background(), args, root); err == nil || !strings.Contains(err.Error(), "usage: paracell-factory log <ticket-id>") {
+			t.Errorf("run(%q) = %v, want the log usage", args, err)
+		}
+	}
+	if err := run(context.Background(), []string{"log", "7009"}, root); err == nil || !strings.Contains(err.Error(), "no logs of ticket 7009") {
+		t.Fatalf("run(log 7009) = %v, want no logs", err)
+	}
+}
+
+func TestReadme_ログの置き場所とlogコマンドを書いている(t *testing.T) {
+	content, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readme := string(content)
+
+	for _, fragment := range []string{".paracell-factory/logs/", "events/YYYYMMDD.jsonl", "tickets/<ID>/events.jsonl", "queue.jsonl", "implement-<n>.jsonl", "paracell-factory log <ID>"} {
+		if !strings.Contains(readme, fragment) {
+			t.Errorf("README does not contain %q", fragment)
 		}
 	}
 }

@@ -34,21 +34,26 @@ func TestImplement_AC4_Cellでagentを動かしPRができたらカードをPR�
 	}
 }
 
-func TestImplement_AC4_agentがPRを作らなければカードを動かさずエラーにする(t *testing.T) {
+func TestImplement_AC5_agentがPRを作らなければ最後の発言をエラーとissueのコメントに入れカードを動かさない(t *testing.T) {
 	fakes := newFakes()
+	fakes.agent.lastMessage = "gh pr create needs approval"
 	env := newEnvironment(t, testSettings(), fakes)
 
 	env.ExecuteWorkflow(factoryworkflow.ImplementWorkflowName, ref("72"))
 
-	if err := requireFailed(t, env); !strings.Contains(err.Error(), "issue o/app#72 (ticket 72): the agent finished without opening a pull request") {
-		t.Fatalf("workflow error = %v, want the missing pull request", err)
+	err := requireFailed(t, env)
+	if !strings.Contains(err.Error(), "issue o/app#72 (ticket 72): the agent finished without opening a pull request") || !strings.Contains(err.Error(), "gh pr create needs approval") {
+		t.Fatalf("workflow error = %v, want the missing pull request and the last message", err)
+	}
+	if reports := fakes.tracker.reported(); len(reports) != 1 || reports[0].issue != "72" || !strings.Contains(reports[0].message, "gh pr create needs approval") {
+		t.Fatalf("failure reports = %+v, want one comment with the last message", reports)
 	}
 	if marks := fakes.tracker.statuses("72"); len(marks) != 0 {
 		t.Fatalf("marks = %v, want none: the card stays implementing", marks)
 	}
 }
 
-func TestImplement_AC4_agentが失敗し続けたらカードを動かさずエラーにする(t *testing.T) {
+func TestImplement_AC5_agentが失敗し続けたら最後の発言をエラーとissueのコメントに入れカードを動かさない(t *testing.T) {
 	fakes := newFakes()
 	openPullRequest(fakes)
 	fakes.agent.failures = 3
@@ -56,11 +61,26 @@ func TestImplement_AC4_agentが失敗し続けたらカードを動かさずエ�
 
 	env.ExecuteWorkflow(factoryworkflow.ImplementWorkflowName, ref("73"))
 
-	if err := requireFailed(t, env); !strings.Contains(err.Error(), "agent for issue o/app#73 (ticket 73)") {
-		t.Fatalf("workflow error = %v, want the agent error", err)
+	if err := requireFailed(t, env); !strings.Contains(err.Error(), "agent for issue o/app#73 (ticket 73)") || !strings.Contains(err.Error(), "I could not run gh") {
+		t.Fatalf("workflow error = %v, want the agent error with the last message", err)
+	}
+	if reports := fakes.tracker.reported(); len(reports) != 1 || !strings.Contains(reports[0].message, "I could not run gh") {
+		t.Fatalf("failure reports = %+v, want one comment with the last message", reports)
 	}
 	if marks := fakes.tracker.statuses("73"); len(marks) != 0 {
 		t.Fatalf("marks = %v, want none", marks)
+	}
+}
+
+func TestImplement_AC5_コメントに失敗してもagentの失敗をエラーにする(t *testing.T) {
+	fakes := newFakes()
+	fakes.tracker.reportErr = errors.New("gh: rate limited")
+	env := newEnvironment(t, testSettings(), fakes)
+
+	env.ExecuteWorkflow(factoryworkflow.ImplementWorkflowName, ref("76"))
+
+	if err := requireFailed(t, env); !strings.Contains(err.Error(), "without opening a pull request") || !strings.Contains(err.Error(), "rate limited") {
+		t.Fatalf("workflow error = %v, want both the missing pull request and the report error", err)
 	}
 }
 

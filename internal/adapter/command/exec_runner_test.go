@@ -1,6 +1,7 @@
 package command
 
 import (
+	"bytes"
 	"context"
 	"path/filepath"
 	"slices"
@@ -34,6 +35,18 @@ func TestOutput_AC3_失敗したら標準エラーをエラーに含める(t *te
 	}
 	if output != "partial\n" {
 		t.Fatalf("output = %q, want the stdout so far", output)
+	}
+}
+
+func TestOutput_AC3_Stdoutがあれば標準出力を実行中に書き成功でも失敗でも返す(t *testing.T) {
+	for _, script := range []string{"echo line; exit 0", "echo line; exit 1"} {
+		var written bytes.Buffer
+
+		output, _ := ExecRunner{}.Output(context.Background(), Command{Name: "sh", Args: []string{"-c", script}, Stdout: &written})
+
+		if output != "line\n" || written.String() != "line\n" {
+			t.Fatalf("%s: output = %q, written = %q; want both to hold the stdout", script, output, written.String())
+		}
 	}
 }
 

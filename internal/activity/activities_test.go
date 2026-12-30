@@ -25,8 +25,8 @@ func (a heartbeatWaitingAgent) QueueTicket(context.Context, port.QueueRequest) (
 	return port.QueueReport{Result: port.QueueResultQueued}, a.wait()
 }
 
-func (a heartbeatWaitingAgent) Implement(context.Context, port.ImplementRequest) error {
-	return a.wait()
+func (a heartbeatWaitingAgent) Implement(context.Context, port.ImplementRequest) (port.ImplementReport, error) {
+	return port.ImplementReport{Message: "opened the pull request"}, a.wait()
 }
 
 func (a heartbeatWaitingAgent) wait() error {
@@ -106,9 +106,25 @@ type recordingAgent struct {
 	implements []port.ImplementRequest
 }
 
-func (a *recordingAgent) Implement(_ context.Context, request port.ImplementRequest) error {
+func (a *recordingAgent) Implement(_ context.Context, request port.ImplementRequest) (port.ImplementReport, error) {
 	a.implements = append(a.implements, request)
-	return nil
+	return port.ImplementReport{}, nil
+}
+
+func TestActivities_AC5_Implementはagentの最後の発言を返す(t *testing.T) {
+	env, heartbeat := newHeartbeatEnvironment()
+	activities := &Activities{Agent: heartbeatWaitingAgent{heartbeat: heartbeat}, HeartbeatInterval: time.Millisecond}
+	env.RegisterActivity(activities)
+
+	encoded, err := env.ExecuteActivity(activities.Implement, port.ImplementRequest{Ticket: testTicket})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report port.ImplementReport
+	if err := encoded.Get(&report); err != nil || report.Message != "opened the pull request" {
+		t.Fatalf("Implement = %+v, %v; want the agent's last message", report, err)
+	}
 }
 
 func TestActivities_AC1_Implementはactivityの試行回数をagentに渡す(t *testing.T) {

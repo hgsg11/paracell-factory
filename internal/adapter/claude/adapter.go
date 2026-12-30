@@ -2,7 +2,9 @@ package claude
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 
@@ -27,12 +29,19 @@ type Runner interface {
 	Output(ctx context.Context, command command.Command) (string, error)
 }
 
+type AgentLogs interface {
+	QueueLog(ticketID string) (io.WriteCloser, error)
+	ImplementLog(ticketID string, attempt int32) (io.WriteCloser, error)
+}
+
 type Adapter struct {
-	Runner Runner
-	Root   string
-	// Permissions are passed to the implementation agent as they are.
+	Runner      Runner
+	Root        string
+	Logs        AgentLogs
 	Permissions Permissions
 }
+
+var streamArgs = []string{"--output-format", "stream-json", "--verbose"}
 
 // PermissionModes are the values `claude --permission-mode` accepts.
 var PermissionModes = []string{"acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"}
@@ -64,11 +73,18 @@ var _ port.AgentPort = Adapter{}
 
 func (a Adapter) QueueTicket(ctx context.Context, request port.QueueRequest) (port.QueueReport, error) {
 	name := ticketName(request.Ticket)
-	output, err := a.Runner.Output(ctx, command.Command{Dir: a.Root, Name: "claude", Args: []string{"-p", queuePrompt(request), "--allowedTools", queueAllowedTools(a.Root)}, UnsetEnv: []string{"PARACELL_CELL"}})
+	agentLog, err := a.Logs.QueueLog(request.Ticket.ID)
 	if err != nil {
 		return port.QueueReport{}, fmt.Errorf("queue agent for %s: %w", name, err)
 	}
-	message, value, found := splitResultLine(output)
+	defer agentLog.Close()
+	args := append([]string{"-p", queuePrompt(request), "--allowedTools", queueAllowedTools(a.Root)}, streamArgs...)
+	output, err := a.Runner.Output(ctx, command.Command{Dir: a.Root, Name: "claude", Args: args, UnsetEnv: []string{"PARACELL_CELL"}, Stdout: agentLog})
+	last := lastMessage(output)
+	if err != nil {
+		return port.QueueReport{}, agentError("queue agent", name, last, err)
+	}
+	message, value, found := splitResultLine(last)
 	if !found {
 		return port.QueueReport{}, fmt.Errorf("queue agent for %s ended without a %q line", name, resultPrefix)
 	}
@@ -124,22 +140,78 @@ func queueAllowedTools(root string) string {
 	}, " ")
 }
 
-// Implement runs the implementation agent in the Cell of the ticket through
-// `paracell enter`, so paracell, not the factory, decides where the Cell is.
-// The agent is always in a Cell, so the prompt carries what it needs instead
-// of a skill that would check for one.
-func (a Adapter) Implement(ctx context.Context, request port.ImplementRequest) error {
+func (a Adapter) Implement(ctx context.Context, request port.ImplementRequest) (port.ImplementReport, error) {
 	ticket := request.Ticket
+	attempt := max(request.Attempt, 1)
+	agentLog, err := a.Logs.ImplementLog(ticket.ID, attempt)
+	if err != nil {
+		return port.ImplementReport{}, fmt.Errorf("implementation agent for %s: %w", ticketName(ticket), err)
+	}
+	defer agentLog.Close()
 	session := []string{"--session-id", SessionID(ticket)}
-	if request.Attempt > 1 {
+	if attempt > 1 {
 		session = []string{"--resume", SessionID(ticket)}
 	}
-	args := append([]string{"enter", ticket.ID, "--", "claude", "-p", implementPrompt(ticket)}, session...)
+	args := append(append([]string{"enter", ticket.ID, "--", "claude", "-p", implementPrompt(ticket)}, streamArgs...), session...)
 	args = append(append(args, modelArgs(request.Model)...), permissionArgs(a.Permissions)...)
-	if _, err := a.Runner.Output(ctx, command.Command{Dir: a.Root, Name: "paracell", Args: args}); err != nil {
-		return fmt.Errorf("implementation agent for %s: %w", ticketName(request.Ticket), err)
+	output, err := a.Runner.Output(ctx, command.Command{Dir: a.Root, Name: "paracell", Args: args, Stdout: agentLog})
+	last := lastMessage(output)
+	if err != nil {
+		return port.ImplementReport{}, agentError("implementation agent", ticketName(ticket), last, err)
 	}
-	return nil
+	return port.ImplementReport{Message: last}, nil
+}
+
+func agentError(agent string, name string, last string, err error) error {
+	if last == "" {
+		return fmt.Errorf("%s for %s ended without a last message: %w", agent, name, err)
+	}
+	return fmt.Errorf("%s for %s ended with the last message:\n%s\n\n%w", agent, name, last, err)
+}
+
+type streamEvent struct {
+	Type    string `json:"type"`
+	Result  string `json:"result"`
+	Message struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	} `json:"message"`
+}
+
+func lastMessage(output string) string {
+	var result, assistant string
+	for line := range strings.Lines(output) {
+		var event streamEvent
+		if json.Unmarshal([]byte(line), &event) != nil {
+			continue
+		}
+		switch event.Type {
+		case "result":
+			if event.Result != "" {
+				result = event.Result
+			}
+		case "assistant":
+			if text := assistantText(event); text != "" {
+				assistant = text
+			}
+		}
+	}
+	if result != "" {
+		return strings.TrimSpace(result)
+	}
+	return strings.TrimSpace(assistant)
+}
+
+func assistantText(event streamEvent) string {
+	var texts []string
+	for _, content := range event.Message.Content {
+		if content.Type == "text" && strings.TrimSpace(content.Text) != "" {
+			texts = append(texts, content.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
 }
 
 func implementPrompt(ticket port.TicketRef) string {
