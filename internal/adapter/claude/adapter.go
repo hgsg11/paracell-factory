@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"iter"
 	"path/filepath"
 	"strings"
 
@@ -29,8 +30,9 @@ type Runner interface {
 	Output(ctx context.Context, command command.Command) (string, error)
 }
 
+// AgentLogs opens the log of the implementation agent. The output of the
+// queue agent is not kept.
 type AgentLogs interface {
-	QueueLog(ticketID string) (io.WriteCloser, error)
 	ImplementLog(ticketID string, attempt int32) (io.WriteCloser, error)
 }
 
@@ -73,18 +75,12 @@ var _ port.AgentPort = Adapter{}
 
 func (a Adapter) QueueTicket(ctx context.Context, request port.QueueRequest) (port.QueueReport, error) {
 	name := ticketName(request.Ticket)
-	agentLog, err := a.Logs.QueueLog(request.Ticket.ID)
-	if err != nil {
-		return port.QueueReport{}, fmt.Errorf("queue agent for %s: %w", name, err)
-	}
-	defer agentLog.Close()
 	args := append([]string{"-p", queuePrompt(request), "--allowedTools", queueAllowedTools(a.Root)}, streamArgs...)
-	output, err := a.Runner.Output(ctx, command.Command{Dir: a.Root, Name: "claude", Args: args, UnsetEnv: []string{"PARACELL_CELL"}, Stdout: agentLog})
-	last := lastMessage(output)
+	output, err := a.Runner.Output(ctx, command.Command{Dir: a.Root, Name: "claude", Args: args, UnsetEnv: []string{"PARACELL_CELL"}})
 	if err != nil {
-		return port.QueueReport{}, agentError("queue agent", name, last, err)
+		return port.QueueReport{}, agentError("queue agent", name, lastMessage(output), err)
 	}
-	message, value, found := splitResultLine(last)
+	message, value, found := splitResultLine(resultText(output))
 	if !found {
 		return port.QueueReport{}, fmt.Errorf("queue agent for %s ended without a %q line", name, resultPrefix)
 	}
@@ -180,28 +176,44 @@ type streamEvent struct {
 	} `json:"message"`
 }
 
+// lastMessage returns the text of the last result event, or the last text
+// the assistant wrote when there is no result.
 func lastMessage(output string) string {
-	var result, assistant string
-	for line := range strings.Lines(output) {
-		var event streamEvent
-		if json.Unmarshal([]byte(line), &event) != nil {
-			continue
-		}
-		switch event.Type {
-		case "result":
-			if event.Result != "" {
-				result = event.Result
-			}
-		case "assistant":
-			if text := assistantText(event); text != "" {
-				assistant = text
-			}
-		}
+	if result := resultText(output); result != "" {
+		return result
 	}
-	if result != "" {
-		return strings.TrimSpace(result)
+	var assistant string
+	for event := range streamEvents(output) {
+		if text := assistantText(event); event.Type == "assistant" && text != "" {
+			assistant = text
+		}
 	}
 	return strings.TrimSpace(assistant)
+}
+
+// resultText returns the text of the last result event.
+func resultText(output string) string {
+	var result string
+	for event := range streamEvents(output) {
+		if event.Type == "result" && event.Result != "" {
+			result = event.Result
+		}
+	}
+	return strings.TrimSpace(result)
+}
+
+func streamEvents(output string) iter.Seq[streamEvent] {
+	return func(yield func(streamEvent) bool) {
+		for line := range strings.Lines(output) {
+			var event streamEvent
+			if json.Unmarshal([]byte(line), &event) != nil {
+				continue
+			}
+			if !yield(event) {
+				return
+			}
+		}
+	}
 }
 
 func assistantText(event streamEvent) string {

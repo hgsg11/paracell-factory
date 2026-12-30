@@ -43,7 +43,7 @@ type Ports struct {
 }
 
 func NewWorker(ctx context.Context, c client.Client, options Options, ports Ports) (worker.Worker, error) {
-	w := worker.New(c, options.TaskQueue, worker.Options{})
+	w := worker.New(c, options.TaskQueue, workerOptions())
 	flows := factoryworkflow.Workflows{Settings: options.Settings}
 	w.RegisterWorkflowWithOptions(flows.Enqueue, workflow.RegisterOptions{Name: factoryworkflow.EnqueueWorkflowName})
 	w.RegisterWorkflowWithOptions(flows.Dispatch, workflow.RegisterOptions{Name: factoryworkflow.DispatchWorkflowName})
@@ -62,6 +62,12 @@ func NewWorker(ctx context.Context, c client.Client, options Options, ports Port
 		return nil, err
 	}
 	return w, nil
+}
+
+// workerOptions runs every workflow and activity through the logging
+// interceptor.
+func workerOptions() worker.Options {
+	return worker.Options{Interceptors: Interceptors()}
 }
 
 func scheduleOptions(taskQueue string) []client.ScheduleOptions {

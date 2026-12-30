@@ -10,38 +10,26 @@ import (
 )
 
 func (w Workflows) Implement(ctx workflow.Context, ticket port.TicketRef) error {
-	logTicket(ctx, ticket, "implement started", "started")
 	report, notPlanned, err := w.runAgent(ctx, ticket)
 	if notPlanned {
-		logTicket(ctx, ticket, "implement stopped", "not planned")
 		return nil
 	}
 	if err != nil {
 		failure := fmt.Errorf("agent for %s: %w", describe(ticket), err)
 		if temporal.IsCanceledError(err) {
-			logTicketFailure(ctx, ticket, "implement failed", "canceled", failure)
 			return failure
 		}
-		return reportImplementFailure(ctx, ticket, "agent failed", failureMessage(err), failure)
+		return reportImplementFailure(ctx, ticket, failureMessage(err), failure)
 	}
 	var lookup port.PullRequestLookup
 	if err := workflow.ExecuteActivity(portContext(ctx), activities.FindPullRequest, ticket).Get(ctx, &lookup); err != nil {
-		failure := fmt.Errorf("find the pull request of %s: %w", describe(ticket), err)
-		logTicketFailure(ctx, ticket, "implement failed", "failed", failure)
-		return failure
+		return fmt.Errorf("find the pull request of %s: %w", describe(ticket), err)
 	}
 	if !lookup.Found {
-		logTicket(ctx, ticket, "pull request found", "not found")
 		message := noPullRequestMessage(report.Message)
-		return reportImplementFailure(ctx, ticket, "no pull request", message, fmt.Errorf("%s: %s", describe(ticket), message))
+		return reportImplementFailure(ctx, ticket, message, fmt.Errorf("%s: %s", describe(ticket), message))
 	}
-	logTicket(ctx, ticket, "pull request found", "found", "pullRequest", fmt.Sprintf("%s#%d", lookup.Repository, lookup.Number))
-	if err := mark(ctx, activities.MarkInReview, ticket, "in review"); err != nil {
-		logTicketFailure(ctx, ticket, "implement failed", "failed", err)
-		return err
-	}
-	logTicket(ctx, ticket, "ticket in review", "marked")
-	return nil
+	return mark(ctx, activities.MarkInReview, ticket, "in review")
 }
 
 func noPullRequestMessage(lastMessage string) string {
@@ -51,14 +39,10 @@ func noPullRequestMessage(lastMessage string) string {
 	return "the agent finished without opening a pull request. Its last message:\n" + lastMessage
 }
 
-func reportImplementFailure(ctx workflow.Context, ticket port.TicketRef, result string, message string, failure error) error {
-	logTicketFailure(ctx, ticket, "implement failed", result, failure)
+func reportImplementFailure(ctx workflow.Context, ticket port.TicketRef, message string, failure error) error {
 	if err := workflow.ExecuteActivity(portContext(ctx), activities.ReportFailure, ticket, message).Get(ctx, nil); err != nil {
-		reportErr := fmt.Errorf("report the failure of %s: %w", describe(ticket), err)
-		logTicketFailure(ctx, ticket, "failure report failed", "failed", reportErr)
-		return errors.Join(failure, reportErr)
+		return errors.Join(failure, fmt.Errorf("report the failure of %s: %w", describe(ticket), err))
 	}
-	logTicket(ctx, ticket, "failure reported", "reported")
 	return failure
 }
 
@@ -78,7 +62,6 @@ func (w Workflows) runAgent(ctx workflow.Context, ticket port.TicketRef) (port.I
 		}
 		var notPlanned bool
 		if err := workflow.ExecuteActivity(pollContext(ctx), activities.ClosedAsNotPlanned, ticket).Get(ctx, &notPlanned); err != nil {
-			logTicketWarning(ctx, ticket, "not planned check failed", "failed", err)
 			continue
 		}
 		if notPlanned {
