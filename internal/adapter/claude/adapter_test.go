@@ -49,7 +49,7 @@ type recordingLogs struct {
 	err    error
 }
 
-func (l *recordingLogs) open(name string) (io.WriteCloser, error) {
+func (l *recordingLogs) ImplementLog(ticketID string, attempt int32) (io.WriteCloser, error) {
 	if l.err != nil {
 		return nil, l.err
 	}
@@ -57,16 +57,8 @@ func (l *recordingLogs) open(name string) (io.WriteCloser, error) {
 		l.opened = map[string]*agentLog{}
 	}
 	log := &agentLog{}
-	l.opened[name] = log
+	l.opened[fmt.Sprintf("%s/implement-%d", ticketID, attempt)] = log
 	return log, nil
-}
-
-func (l *recordingLogs) QueueLog(ticketID string) (io.WriteCloser, error) {
-	return l.open(ticketID + "/queue")
-}
-
-func (l *recordingLogs) ImplementLog(ticketID string, attempt int32) (io.WriteCloser, error) {
-	return l.open(fmt.Sprintf("%s/implement-%d", ticketID, attempt))
 }
 
 func testAdapter(runner Runner) Adapter {
@@ -96,52 +88,59 @@ func TestQueueTicket_AC1_プロジェクトルートでPARACELL_CELLを外して
 	}
 }
 
-func TestAgent_AC3_agentをstream_jsonで動かし出力をチケットのログに書く(t *testing.T) {
-	output := streamResult("RESULT: queued")
-	for _, tc := range []struct {
-		name string
-		log  string
-		run  func(Adapter) error
-	}{
-		{"QueueTicket", "3012/queue", func(a Adapter) error {
-			_, err := a.QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
-			return err
-		}},
-		{"Implement", "3012/implement-2", func(a Adapter) error {
-			_, err := a.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12, Attempt: 2})
-			return err
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			runner := &recordingRunner{output: output}
-			logs := &recordingLogs{}
+func TestAgent_AC3_実装のagentをstream_jsonで動かし出力を試行ごとのログに書く(t *testing.T) {
+	output := streamResult("Opened o/app#80.")
+	runner := &recordingRunner{output: output}
+	logs := &recordingLogs{}
 
-			if err := tc.run(Adapter{Runner: runner, Root: "/project", Logs: logs}); err != nil {
-				t.Fatal(err)
-			}
+	if _, err := (Adapter{Runner: runner, Root: "/project", Logs: logs}).Implement(context.Background(), port.ImplementRequest{Ticket: ticket12, Attempt: 2}); err != nil {
+		t.Fatal(err)
+	}
 
-			args := runner.commands[0].Args
-			if !slices.Equal(args[slices.Index(args, "--output-format"):][:3], streamArgs) {
-				t.Fatalf("args = %q, want %q", args, streamArgs)
-			}
-			log := logs.opened[tc.log]
-			if log == nil || log.String() != output || !log.closed {
-				t.Fatalf("logs = %+v, want %s written and closed", logs.opened, tc.log)
-			}
-		})
+	args := runner.commands[0].Args
+	if !slices.Equal(args[slices.Index(args, "--output-format"):][:3], streamArgs) {
+		t.Fatalf("args = %q, want %q", args, streamArgs)
+	}
+	log := logs.opened["3012/implement-2"]
+	if log == nil || log.String() != output || !log.closed || len(logs.opened) != 1 {
+		t.Fatalf("logs = %+v, want only 3012/implement-2 written and closed", logs.opened)
 	}
 }
 
-func TestAgent_AC3_ログを開けなければagentを動かさずエラーにする(t *testing.T) {
+func TestQueueTicket_AC3_キュー登録のagentの出力は保存せずstream_jsonで動かす(t *testing.T) {
+	runner := &recordingRunner{output: streamResult("RESULT: queued")}
+	logs := &recordingLogs{}
+
+	if _, err := (Adapter{Runner: runner, Root: "/project", Logs: logs}).QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12}); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := runner.commands[0]
+	if !slices.Equal(cmd.Args[slices.Index(cmd.Args, "--output-format"):][:3], streamArgs) || cmd.Stdout != nil || len(logs.opened) != 0 {
+		t.Fatalf("command = %+v, logs = %+v; want stream-json and no log", cmd, logs.opened)
+	}
+}
+
+func TestQueueTicket_AC3_RESULTはresultイベントからだけ読む(t *testing.T) {
+	assistant := `{"type":"assistant","message":{"content":[{"type":"text","text":"RESULT: queued"}]}}` + "\n"
+	runner := &recordingRunner{output: assistant}
+
+	_, err := testAdapter(runner).QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
+
+	if err == nil || !strings.Contains(err.Error(), "RESULT:") {
+		t.Fatalf("QueueTicket = %v, want an error for a RESULT line outside the result event", err)
+	}
+}
+
+func TestImplement_AC3_ログを開けなければagentを動かさずエラーにする(t *testing.T) {
 	runner := &recordingRunner{}
 	failure := errors.New("permission denied")
 	adapter := Adapter{Runner: runner, Root: "/project", Logs: &recordingLogs{err: failure}}
 
-	_, queueErr := adapter.QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
-	_, implementErr := adapter.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12})
+	_, err := adapter.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12})
 
-	if !errors.Is(queueErr, failure) || !errors.Is(implementErr, failure) || len(runner.commands) != 0 {
-		t.Fatalf("errors = %v, %v; commands = %v", queueErr, implementErr, runner.commands)
+	if !errors.Is(err, failure) || len(runner.commands) != 0 {
+		t.Fatalf("error = %v; commands = %v", err, runner.commands)
 	}
 }
 

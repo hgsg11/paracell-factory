@@ -18,15 +18,22 @@ import (
 )
 
 const (
-	ticketEventsFile = "events.jsonl"
-	queueLogFile     = "queue.jsonl"
-	implementPrefix  = "implement-"
-	logSuffix        = ".jsonl"
-	ticketKey        = "ticket"
-	workflowKey      = "workflow"
-	temporalWorkflow = "WorkflowID"
-	temporalRun      = "RunID"
+	eventsDir       = "events"
+	implementPrefix = "implement-"
+	logSuffix       = ".jsonl"
+	ticketKey       = "ticket"
+	workflowKey     = "workflow"
 )
+
+// temporalKeys renames the keys the Temporal loggers add to the keys of the
+// event log. When a key comes twice in a line, the first one is kept.
+var temporalKeys = map[string]string{
+	"WorkflowID":   workflowKey,
+	"RunID":        "run",
+	"WorkflowType": "workflowType",
+	"ActivityType": "activity",
+	"Attempt":      "attempt",
+}
 
 func Dir(root string) string {
 	return filepath.Join(root, ".paracell-factory", "logs")
@@ -50,15 +57,9 @@ func (s *Store) ticketDir(ticketID string) (string, error) {
 	return filepath.Join(s.dir, "tickets", ticketID), nil
 }
 
-func (s *Store) QueueLog(ticketID string) (io.WriteCloser, error) {
-	return s.openAgentLog(ticketID, queueLogFile)
-}
-
+// ImplementLog opens the log of one attempt of the implementation agent. It
+// is the only file in the ticket's log directory.
 func (s *Store) ImplementLog(ticketID string, attempt int32) (io.WriteCloser, error) {
-	return s.openAgentLog(ticketID, implementPrefix+strconv.Itoa(int(attempt))+logSuffix)
-}
-
-func (s *Store) openAgentLog(ticketID string, name string) (io.WriteCloser, error) {
 	dir, err := s.ticketDir(ticketID)
 	if err != nil {
 		return nil, err
@@ -66,11 +67,15 @@ func (s *Store) openAgentLog(ticketID string, name string) (io.WriteCloser, erro
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("create the log directory of ticket %s: %w", ticketID, err)
 	}
-	file, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	file, err := os.OpenFile(filepath.Join(dir, implementLogName(attempt)), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open the agent log of ticket %s: %w", ticketID, err)
 	}
 	return file, nil
+}
+
+func implementLogName(attempt int32) string {
+	return implementPrefix + strconv.Itoa(int(attempt)) + logSuffix
 }
 
 func (s *Store) record(event map[string]any) error {
@@ -83,20 +88,7 @@ func (s *Store) record(event map[string]any) error {
 	if err != nil {
 		return fmt.Errorf("encode the event %v: %w", event["event"], err)
 	}
-	line = append(line, '\n')
-	paths := []string{filepath.Join(s.dir, "events", s.now().Format("20060102")+logSuffix)}
-	if ticketID, ok := event[ticketKey].(string); ok && ticketID != "" {
-		dir, err := s.ticketDir(ticketID)
-		if err != nil {
-			return err
-		}
-		paths = append(paths, filepath.Join(dir, ticketEventsFile))
-	}
-	var failures []error
-	for _, path := range paths {
-		failures = append(failures, appendLine(path, line))
-	}
-	return errors.Join(failures...)
+	return appendLine(filepath.Join(s.dir, eventsDir, s.now().Format("20060102")+logSuffix), append(line, '\n'))
 }
 
 func appendLine(path string, line []byte) error {
@@ -114,8 +106,10 @@ func appendLine(path string, line []byte) error {
 	return file.Close()
 }
 
+// TicketLogs holds the lines of the event logs that name a ticket, oldest
+// first, and the paths of the logs of its implementation agent, by attempt.
 type TicketLogs struct {
-	Events    string
+	Events    []string
 	AgentLogs []string
 }
 
@@ -124,39 +118,68 @@ func (s *Store) TicketLogs(ticketID string) (TicketLogs, error) {
 	if err != nil {
 		return TicketLogs{}, err
 	}
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return TicketLogs{}, fmt.Errorf("no logs of ticket %s in %s", ticketID, dir)
-	}
+	events, err := s.ticketEvents(ticketID)
 	if err != nil {
-		return TicketLogs{}, fmt.Errorf("read the logs of ticket %s: %w", ticketID, err)
+		return TicketLogs{}, err
 	}
-	var logs TicketLogs
-	for _, entry := range entries {
-		if entry.IsDir() || entry.Name() == ticketEventsFile || !strings.HasSuffix(entry.Name(), logSuffix) {
-			continue
-		}
-		logs.AgentLogs = append(logs.AgentLogs, filepath.Join(dir, entry.Name()))
+	agentLogs, err := implementLogs(dir)
+	if err != nil {
+		return TicketLogs{}, fmt.Errorf("read the agent logs of ticket %s: %w", ticketID, err)
 	}
-	slices.SortFunc(logs.AgentLogs, func(a, b string) int { return agentLogOrder(a) - agentLogOrder(b) })
-	events, err := os.ReadFile(filepath.Join(dir, ticketEventsFile))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return TicketLogs{}, fmt.Errorf("read the events of ticket %s: %w", ticketID, err)
+	if len(events) == 0 && len(agentLogs) == 0 {
+		return TicketLogs{}, fmt.Errorf("no logs of ticket %s in %s", ticketID, s.dir)
 	}
-	logs.Events = string(events)
-	return logs, nil
+	return TicketLogs{Events: events, AgentLogs: agentLogs}, nil
 }
 
-func agentLogOrder(path string) int {
-	name := filepath.Base(path)
-	if name == queueLogFile {
-		return 0
-	}
-	attempt, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(name, implementPrefix), logSuffix))
+// ticketEvents reads the daily event logs in order and keeps the lines whose
+// ticket is ticketID.
+func (s *Store) ticketEvents(ticketID string) ([]string, error) {
+	paths, err := filepath.Glob(filepath.Join(s.dir, eventsDir, "*"+logSuffix))
 	if err != nil {
-		return 1 << 30
+		return nil, fmt.Errorf("list the event logs: %w", err)
 	}
-	return attempt
+	slices.Sort(paths)
+	var events []string
+	for _, path := range paths {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read the event log %s: %w", path, err)
+		}
+		for line := range strings.Lines(string(content)) {
+			var event struct {
+				Ticket string `json:"ticket"`
+			}
+			if json.Unmarshal([]byte(line), &event) == nil && event.Ticket == ticketID {
+				events = append(events, strings.TrimSuffix(line, "\n"))
+			}
+		}
+	}
+	return events, nil
+}
+
+func implementLogs(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	attempts := map[string]int{}
+	var paths []string
+	for _, entry := range entries {
+		number, found := strings.CutPrefix(strings.TrimSuffix(entry.Name(), logSuffix), implementPrefix)
+		attempt, err := strconv.Atoi(number)
+		if entry.IsDir() || !found || !strings.HasSuffix(entry.Name(), logSuffix) || err != nil {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		attempts[path] = attempt
+		paths = append(paths, path)
+	}
+	slices.SortFunc(paths, func(a, b string) int { return attempts[a] - attempts[b] })
+	return paths, nil
 }
 
 type Logger struct {
@@ -208,13 +231,10 @@ func eventOf(level string, msg string, keyvals []any) (map[string]any, bool) {
 		if i+1 < len(keyvals) {
 			value = keyvals[i+1]
 		}
-		switch key {
-		case temporalWorkflow:
-			key = workflowKey
-		case temporalRun:
-			key = "run"
+		if renamed, found := temporalKeys[key]; found {
+			key = renamed
 		}
-		if _, set := event[key]; set && key == workflowKey {
+		if _, set := event[key]; set {
 			continue
 		}
 		event[key] = jsonValue(value)
@@ -235,6 +255,9 @@ func jsonValue(value any) any {
 	case error:
 		return v.Error()
 	default:
+		if encoded, err := json.Marshal(v); err == nil {
+			return json.RawMessage(encoded)
+		}
 		return fmt.Sprint(v)
 	}
 }

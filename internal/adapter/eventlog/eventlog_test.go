@@ -3,7 +3,6 @@ package eventlog
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,12 +46,26 @@ func decode(t *testing.T, line string) map[string]any {
 	return event
 }
 
+func writeImplementLog(t *testing.T, store *Store, ticketID string, attempt int32, content string) {
+	t.Helper()
+	file, err := store.ImplementLog(ticketID, attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLogger_AC1_workflowのイベントを日ごとの全体のログに1行1件のJSONで書く(t *testing.T) {
 	store, root := newTestStore(t)
 	next := &recordingNext{}
 	logger := NewLogger(store, next)
 
-	logger.Info("dispatch", "result", "no queued tickets", "WorkflowID", "dispatch", "RunID", "r1", "queued", 0)
+	logger.Info("workflow started", "WorkflowType", "dispatch", "WorkflowID", "dispatch", "RunID", "r1", "result", "started", "workflow", "dispatch")
 	logger.Warn("enqueue", "WorkflowID", "enqueue")
 
 	lines := readLines(t, filepath.Join(root, ".paracell-factory", "logs", "events", "20261230.jsonl"))
@@ -60,34 +73,46 @@ func TestLogger_AC1_workflowのイベントを日ごとの全体のログに1行
 		t.Fatalf("lines = %q, want 2", lines)
 	}
 	first, second := decode(t, lines[0]), decode(t, lines[1])
-	if first["event"] != "dispatch" || first["result"] != "no queued tickets" || first["workflow"] != "dispatch" || first["run"] != "r1" || first["time"] == nil || first["queued"] != 0.0 {
+	if first["event"] != "workflow started" || first["result"] != "started" || first["workflow"] != "dispatch" || first["workflowType"] != "dispatch" || first["run"] != "r1" || first["time"] == nil {
 		t.Fatalf("first event = %v", first)
 	}
 	if second["result"] != "warn" {
 		t.Fatalf("second event = %v, want the level as the result when none is given", second)
 	}
-	if !slices.Equal(next.lines, []string{"INFO dispatch", "WARN enqueue"}) {
+	if !slices.Equal(next.lines, []string{"INFO workflow started", "WARN enqueue"}) {
 		t.Fatalf("next logger got %q, want every line", next.lines)
 	}
 }
 
-func TestLogger_AC2_チケットのイベントはチケットのログにも同じ行を書きセッションIDを付ける(t *testing.T) {
+func TestLogger_AC3_activityの行は名前と試行回数とチケットと結果をJSONで書きセッションIDを付ける(t *testing.T) {
 	store, root := newTestStore(t)
 	logger := NewLogger(store, &recordingNext{})
+	type lookup struct {
+		Repository string
+		Number     int
+		Found      bool
+	}
 
-	logger.Info("ticket started", "result", "started", "workflow", "dispatch", "ticket", "7001", "issue", "o/app#1")
-	logger.Error("implement failed", "result", "no pull request", "workflow", "implement-7002", "ticket", "7002", "issue", "o/app#2", "error", errors.New("no pull request"))
-	logger.Info("dispatch", "result", "queued tickets", "workflow", "dispatch")
+	logger.Info("activity", "ActivityType", "FindPullRequest", "Attempt", int32(1), "WorkflowID", "implement-7001",
+		"result", "completed", "workflow", "implement-7001", "activity", "FindPullRequest", "attempt", int32(1),
+		"ticket", "7001", "issue", "o/app#1", "output", lookup{Repository: "o/app", Number: 80, Found: true})
+	logger.Error("activity", "result", "failed", "error", errors.New("board unavailable"), "workflow", "enqueue", "activity", "MarkQueued", "attempt", int32(2), "ticket", "7002", "issue", "o/app#2")
 
 	logs := filepath.Join(root, ".paracell-factory", "logs")
-	all := readLines(t, filepath.Join(logs, "events", "20261230.jsonl"))
-	ticket := readLines(t, filepath.Join(logs, "tickets", "7002", "events.jsonl"))
-	if len(all) != 3 || !slices.Equal(ticket, []string{all[1]}) {
-		t.Fatalf("all = %q, ticket 7002 = %q; want the ticket lines to match the whole log", all, ticket)
+	lines := readLines(t, filepath.Join(logs, "events", "20261230.jsonl"))
+	if len(lines) != 2 {
+		t.Fatalf("lines = %q, want 2", lines)
 	}
-	event := decode(t, ticket[0])
-	if event["session"] != "session-7002" || event["error"] != "no pull request" || event["issue"] != "o/app#2" || event["workflow"] != "implement-7002" {
-		t.Fatalf("ticket event = %v", event)
+	found, failed := decode(t, lines[0]), decode(t, lines[1])
+	output, _ := found["output"].(map[string]any)
+	if found["activity"] != "FindPullRequest" || found["attempt"] != 1.0 || found["session"] != "session-7001" || found["issue"] != "o/app#1" || output["Number"] != 80.0 || output["Found"] != true {
+		t.Fatalf("completed activity = %v", found)
+	}
+	if failed["result"] != "failed" || failed["error"] != "board unavailable" || failed["attempt"] != 2.0 || failed["ticket"] != "7002" {
+		t.Fatalf("failed activity = %v", failed)
+	}
+	if _, err := os.Stat(filepath.Join(logs, "tickets")); !os.IsNotExist(err) {
+		t.Fatalf("tickets directory exists (stat error: %v), want the events only in the whole log", err)
 	}
 }
 
@@ -107,61 +132,70 @@ func TestLogger_AC1_workflow_IDのない行とdebugの行はファイルに書�
 	}
 }
 
-func TestStore_AC3_agentのログをチケットのディレクトリに試行ごとに追記で書く(t *testing.T) {
+func TestStore_AC4_チケットのディレクトリには実装のagentのログだけを試行ごとに追記で書く(t *testing.T) {
 	store, root := newTestStore(t)
-	for _, write := range []struct {
-		open    func() (io.WriteCloser, error)
-		content string
-	}{
-		{func() (io.WriteCloser, error) { return store.QueueLog("7003") }, "queue\n"},
-		{func() (io.WriteCloser, error) { return store.ImplementLog("7003", 1) }, "first\n"},
-		{func() (io.WriteCloser, error) { return store.ImplementLog("7003", 1) }, "again\n"},
-		{func() (io.WriteCloser, error) { return store.ImplementLog("7003", 2) }, "second\n"},
-	} {
-		file, err := write.open()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := file.Write([]byte(write.content)); err != nil {
-			t.Fatal(err)
-		}
-		if err := file.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeImplementLog(t, store, "7003", 1, "first\n")
+	writeImplementLog(t, store, "7003", 1, "again\n")
+	writeImplementLog(t, store, "7003", 2, "second\n")
+	writeImplementLog(t, store, "7003", 10, "tenth\n")
+	NewLogger(store, &recordingNext{}).Info("activity", "result", "completed", "workflow", "enqueue", "activity", "QueueTicket", "ticket", "7003")
 
 	dir := filepath.Join(root, ".paracell-factory", "logs", "tickets", "7003")
 	if lines := readLines(t, filepath.Join(dir, "implement-1.jsonl")); !slices.Equal(lines, []string{"first", "again"}) {
 		t.Fatalf("implement-1 = %q", lines)
 	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if want := []string{"implement-1.jsonl", "implement-10.jsonl", "implement-2.jsonl"}; !slices.Equal(names, want) {
+		t.Fatalf("ticket directory holds %q, want %q", names, want)
+	}
 	logs, err := store.TicketLogs("7003")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{filepath.Join(dir, "queue.jsonl"), filepath.Join(dir, "implement-1.jsonl"), filepath.Join(dir, "implement-2.jsonl")}
-	if !slices.Equal(logs.AgentLogs, want) || logs.Events != "" {
-		t.Fatalf("ticket logs = %+v, want %q and no events", logs, want)
+	want := []string{filepath.Join(dir, "implement-1.jsonl"), filepath.Join(dir, "implement-2.jsonl"), filepath.Join(dir, "implement-10.jsonl")}
+	if !slices.Equal(logs.AgentLogs, want) {
+		t.Fatalf("agent logs = %q, want %q", logs.AgentLogs, want)
 	}
 }
 
-func TestStore_AC6_TicketLogsはチケットのイベントを返しログがなければエラーにする(t *testing.T) {
-	store, _ := newTestStore(t)
-	NewLogger(store, &recordingNext{}).Info("ticket queued", "result", "marked", "workflow", "enqueue", "ticket", "7004")
+func TestStore_AC5_TicketLogsは日ごとのログからそのチケットの行を順に取り出しログがなければエラーにする(t *testing.T) {
+	store, root := newTestStore(t)
+	logger := NewLogger(store, &recordingNext{})
+	logger.Info("activity", "result", "completed", "workflow", "enqueue", "activity", "QueueTicket", "ticket", "7004")
+	store.now = func() time.Time { return time.Date(2026, 12, 31, 9, 0, 0, 0, time.Local) }
+	logger.Info("activity", "result", "completed", "workflow", "dispatch", "activity", "StartTicket", "ticket", "7005")
+	logger.Info("activity", "result", "completed", "workflow", "dispatch", "activity", "MarkImplementing", "ticket", "7004")
+	logger.Info("workflow finished", "result", "completed", "workflow", "dispatch")
+	events := filepath.Join(root, ".paracell-factory", "logs", "events")
+	if err := os.WriteFile(filepath.Join(events, "notes.txt"), []byte(`{"ticket":"7004"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	logs, err := store.TicketLogs("7004")
-	if err != nil || !strings.Contains(logs.Events, `"event":"ticket queued"`) || len(logs.AgentLogs) != 0 {
-		t.Fatalf("TicketLogs = %+v, %v; want the event", logs, err)
+
+	if err != nil || len(logs.Events) != 2 || len(logs.AgentLogs) != 0 {
+		t.Fatalf("TicketLogs = %+v, %v; want the two lines of ticket 7004", logs, err)
 	}
-	if _, err := store.TicketLogs("7005"); err == nil || !strings.Contains(err.Error(), "no logs of ticket 7005") {
+	if first, second := decode(t, logs.Events[0]), decode(t, logs.Events[1]); first["activity"] != "QueueTicket" || second["activity"] != "MarkImplementing" {
+		t.Fatalf("events = %q, want them oldest first", logs.Events)
+	}
+	if _, err := store.TicketLogs("7009"); err == nil || !strings.Contains(err.Error(), "no logs of ticket 7009") {
 		t.Fatalf("TicketLogs of an unknown ticket = %v, want an error", err)
 	}
 }
 
-func TestStore_AC3_ディレクトリを名指せないチケットIDを拒む(t *testing.T) {
+func TestStore_AC4_ディレクトリを名指せないチケットIDを拒む(t *testing.T) {
 	store, _ := newTestStore(t)
 	for _, id := range []string{"", ".", "..", "../x", `a\b`} {
-		if _, err := store.QueueLog(id); err == nil {
-			t.Errorf("QueueLog(%q) succeeded, want an error", id)
+		if _, err := store.ImplementLog(id, 1); err == nil {
+			t.Errorf("ImplementLog(%q) succeeded, want an error", id)
 		}
 		if _, err := store.TicketLogs(id); err == nil {
 			t.Errorf("TicketLogs(%q) succeeded, want an error", id)

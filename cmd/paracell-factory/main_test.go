@@ -224,7 +224,9 @@ func TestRunLog_AC6_チケットのイベントとagentのログのパスを出�
 		t.Fatal(err)
 	}
 	agentLog.Close()
-	eventlog.NewLogger(store, log.NewStructuredLogger(slog.New(slog.DiscardHandler))).Info("ticket started", "result", "started", "workflow", "dispatch", "ticket", "7001")
+	logger := eventlog.NewLogger(store, log.NewStructuredLogger(slog.New(slog.DiscardHandler)))
+	logger.Info("activity", "result", "completed", "workflow", "dispatch", "activity", "StartTicket", "ticket", "7001")
+	logger.Info("activity", "result", "completed", "workflow", "dispatch", "activity", "StartTicket", "ticket", "7002")
 	var stdout bytes.Buffer
 
 	if err := runLog(&stdout, []string{"7001"}, root); err != nil {
@@ -232,10 +234,13 @@ func TestRunLog_AC6_チケットのイベントとagentのログのパスを出�
 	}
 
 	output := stdout.String()
-	for _, part := range []string{`"event":"ticket started"`, `"session":"` + claude.SessionID(port.TicketRef{ID: "7001"}) + `"`, filepath.Join(eventlog.Dir(root), "tickets", "7001", "implement-1.jsonl")} {
+	for _, part := range []string{`"activity":"StartTicket"`, `"session":"` + claude.SessionID(port.TicketRef{ID: "7001"}) + `"`, filepath.Join(eventlog.Dir(root), "tickets", "7001", "implement-1.jsonl")} {
 		if !strings.Contains(output, part) {
 			t.Errorf("output does not contain %q:\n%s", part, output)
 		}
+	}
+	if strings.Contains(output, `"ticket":"7002"`) {
+		t.Errorf("output holds a line of another ticket:\n%s", output)
 	}
 }
 
@@ -309,7 +314,7 @@ func TestRunInit_AC2_ボードとラベルと設定ファイルを作りURLと�
 	if want := []string{"copy hgsg11 alice app factory", "link alice/app", "label 要対応"}; strings.Join(board.calls, "|") != strings.Join(want, "|") {
 		t.Fatalf("calls = %q, want %q", board.calls, want)
 	}
-	for _, part := range []string{"https://github.com/users/alice/projects/5", filepath.Join(root, "paracell-factory.yaml"), "run paracell-factory"} {
+	for _, part := range []string{"https://github.com/users/alice/projects/5", filepath.Join(root, "paracell-factory.yaml"), "turn off the project's built-in workflow \"Item closed\"", "run paracell-factory"} {
 		if !strings.Contains(stdout.String(), part) {
 			t.Errorf("output does not contain %q:\n%s", part, stdout.String())
 		}
@@ -360,9 +365,28 @@ func TestReadme_ログの置き場所とlogコマンドを書いている(t *tes
 	}
 	readme := string(content)
 
-	for _, fragment := range []string{".paracell-factory/logs/", "events/YYYYMMDD.jsonl", "tickets/<ID>/events.jsonl", "queue.jsonl", "implement-<n>.jsonl", "paracell-factory log <ID>"} {
+	for _, fragment := range []string{".paracell-factory/logs/", "events/YYYYMMDD.jsonl", "implement-<n>.jsonl", "interceptor", "paracell-factory log <ID>"} {
 		if !strings.Contains(readme, fragment) {
 			t.Errorf("README does not contain %q", fragment)
+		}
+	}
+	for _, removed := range []string{"tickets/<ID>/events.jsonl", "queue.jsonl"} {
+		if strings.Contains(readme, removed) {
+			t.Errorf("README still mentions %q", removed)
+		}
+	}
+}
+
+func TestReadme_initの節でproject組み込みの自動化Item_closedをoffにすると書いている(t *testing.T) {
+	content, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	initSection := section(string(content), "## すぐ使い始める（`paracell-factory init`）\n")
+
+	for _, fragment := range []string{"Item closed", "off"} {
+		if !strings.Contains(initSection, fragment) {
+			t.Errorf("the init section does not contain %q", fragment)
 		}
 	}
 }

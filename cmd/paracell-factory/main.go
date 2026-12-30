@@ -141,8 +141,10 @@ func runLog(stdout io.Writer, args []string, root string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprint(stdout, logs.Events)
-	fmt.Fprintln(stdout, "\nagent logs:")
+	for _, event := range logs.Events {
+		fmt.Fprintln(stdout, event)
+	}
+	fmt.Fprintln(stdout, "\nimplementation agent logs:")
 	if len(logs.AgentLogs) == 0 {
 		fmt.Fprintln(stdout, "(none)")
 	}
@@ -194,7 +196,8 @@ func runInit(ctx context.Context, stdout io.Writer, board setup.Board, args []st
 	}
 	fmt.Fprintf(stdout, "project: %s\nconfig: %s\n\nnext:\n", result.ProjectURL, result.ConfigPath)
 	fmt.Fprintln(stdout, "  1. set implement.permissionMode, allowedTools, and disallowedTools in paracell-factory.yaml so that the implementation agent can work")
-	fmt.Fprintln(stdout, "  2. start Temporal and run paracell-factory in this workspace")
+	fmt.Fprintln(stdout, "  2. turn off the project's built-in workflow \"Item closed\" in the project's Workflows settings: while it is on, it moves the card of a merged pull request's issue to Done before finish can find it in review, and the ticket is never finished")
+	fmt.Fprintln(stdout, "  3. start Temporal and run paracell-factory in this workspace")
 	return nil
 }
 

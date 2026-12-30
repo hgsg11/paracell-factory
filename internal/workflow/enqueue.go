@@ -12,22 +12,18 @@ import (
 func (w Workflows) Enqueue(ctx workflow.Context) error {
 	var readyTickets []port.TicketRef
 	if err := workflow.ExecuteActivity(portContext(ctx), activities.ReadyTickets).Get(ctx, &readyTickets); err != nil {
-		logRunFailure(ctx, "enqueue", err)
 		return err
 	}
-	logRun(ctx, "enqueue", countResult(len(readyTickets), "no ready tickets", "ready tickets"), "ready", len(readyTickets))
 	if len(readyTickets) == 0 {
 		return nil
 	}
 	running, err := runningTickets(ctx)
 	if err != nil {
-		logRunFailure(ctx, "enqueue", err)
 		return err
 	}
 	var failures []error
 	for _, ticket := range readyTickets {
 		if err := w.enqueueTicket(ctx, ticket, running); err != nil {
-			logTicketFailure(ctx, ticket, "enqueue failed", "failed", err)
 			failures = append(failures, err)
 		}
 	}
@@ -55,22 +51,15 @@ func (w Workflows) enqueueTicket(ctx workflow.Context, ticket port.TicketRef, ru
 	if err := workflow.ExecuteActivity(agentContext(ctx), activities.QueueTicket, request).Get(ctx, &report); err != nil {
 		return fmt.Errorf("queue %s: %w", describe(ticket), err)
 	}
-	logTicket(ctx, ticket, "queue result", string(report.Result), "message", report.Message)
 	switch report.Result {
 	case port.QueueResultQueued:
-		if err := mark(ctx, activities.MarkQueued, ticket, "queued"); err != nil {
-			return err
-		}
-		logTicket(ctx, ticket, "ticket queued", "marked")
-		return nil
+		return mark(ctx, activities.MarkQueued, ticket, "queued")
 	case port.QueueResultRejected:
 		if err := workflow.ExecuteActivity(portContext(ctx), activities.ReportFailure, ticket, report.Message).Get(ctx, nil); err != nil {
 			return fmt.Errorf("report the failure of %s: %w", describe(ticket), err)
 		}
-		logTicket(ctx, ticket, "queue rejected", "reported")
 		return nil
 	case port.QueueResultDeferred:
-		logTicket(ctx, ticket, "queue deferred", "deferred")
 		return nil
 	default:
 		return fmt.Errorf("queue %s: unknown queue result %q", describe(ticket), report.Result)

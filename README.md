@@ -126,7 +126,9 @@ paracell-factory init --repo <owner>/<name> [--owner <login>] [--title <title>] 
 
 途中で失敗したら、それまでに作ったもの（複製したプロジェクト、リンク、ラベル）を表示して止まります。作ったものは消しません。直してからやり直すときは、表示されたものを手で消すか、残したまま `paracell-factory.yaml` を手で書きます。
 
-`init` のあとは、`paracell-factory.yaml` の `implement.permissionMode`、`allowedTools`、`disallowedTools` を足し（[起動する](#起動する) の 2）、worker を起動します（[起動する](#起動する) の 3）。
+`init` のあとは、`paracell-factory.yaml` の `implement.permissionMode`、`allowedTools`、`disallowedTools` を足し（[起動する](#起動する) の 2）、複製したプロジェクトの組み込みのワークフロー「Item closed」を off にして、worker を起動します（[起動する](#起動する) の 3）。
+
+組み込みのワークフロー「Item closed」は、プロジェクトの Settings の Workflows で off にします。on のままだと、`Closes #N` の PR が merge されて issue が閉じたときにカードが「Done」に動き、finish が「PRレビュー中」のカードとして見つけられないので、`paracell done` されないまま残ります。カードを「Done」にするのは finish の仕事です。`init` も最後にこの手順を表示します。
 
 列名を変えたいときは、複製したプロジェクトの Status の列と `paracell-factory.yaml` の `tickets.status` を同じ名前に直します。フォークは要りません。
 
@@ -211,21 +213,20 @@ factory はワークスペースのルートの `.paracell-factory/logs/` にロ
 ```
 .paracell-factory/logs/
   events/
-    YYYYMMDD.jsonl            ← 全イベント（チケットのものも、対象0件の回も含む）
+    YYYYMMDD.jsonl            ← 全イベント（workflow の開始と終了、activity の呼び出し）
   tickets/
     <ID>/
-      events.jsonl            ← このチケットのイベント
-      queue.jsonl             ← キュー登録の agent の出力（stream-json）
       implement-<n>.jsonl     ← 実装の agent の出力（stream-json、activity の試行ごと）
 ```
 
-- イベントは 1 行 1 件の JSON です。どの行にも時刻（`time`）、イベント名（`event`）、結果（`result`）、workflow ID（`workflow`）が付き、チケットに関わる行には、さらにチケットの ID（`ticket`）、issue（`issue`）、Claude のセッション ID（`session`）が付きます。enqueue、dispatch、finish、withdraw、not-planned は対象が 0 件の回も 1 行書きます。
-- チケットの ID が付く行は、全体のログ `events/YYYYMMDD.jsonl` と、そのチケットの `tickets/<ID>/events.jsonl` の両方に同じ行を書きます。キュー登録、着手、見送り（前のチケットの待ちや上限で始められなかった）、agent の起動と終了、PR の検出、失敗が残ります。
-- イベントは Temporal の worker のロガーが書きます。workflow のロガーは履歴の再生中は書かないので、同じイベントが再生で増えることはありません。worker が落ちて処理をやり直したときは、同じ行が 2 回書かれることがあります。workflow ID の付かない Temporal の SDK の行（worker の起動など）はファイルに書かず、起動したターミナル（標準エラー）にだけ出します。
-- agent の出力は `claude --output-format stream-json --verbose` の標準出力を、実行中にそのまま `tickets/<ID>/` のファイルに書きます（成功しても失敗しても）。最後の `result` イベントの本文を agent の最後の発言として、キュー登録の結果（`RESULT:` 行）の読み取りと、失敗したときの Temporal の失敗メッセージと issue のコメントに使います。
+- イベントは worker の interceptor が `events/YYYYMMDD.jsonl` に書きます。workflow のコードはログを書きません。どの workflow も（enqueue、dispatch、finish、withdraw、not-planned、implement。何もしなかった回も含めて）開始（`workflow started`）と終了（`workflow finished`）を 1 行ずつ書き、activity は試行のたびに 1 行（`activity`）書きます。
+- イベントは 1 行 1 件の JSON です。どの行にも時刻（`time`）、イベント名（`event`）、結果（`result`）、workflow ID（`workflow`）が付きます。workflow の行には workflow の種類（`workflowType`）が付き、終了の結果は `completed` か `failed` です。activity の行には activity 名（`activity`）と試行回数（`attempt`）が付き、結果が `completed` なら activity が返した値（`output`）、`failed` ならエラー文（`error`）が付きます。引数にチケットがある行には、さらにチケットの ID（`ticket`）、issue（`issue`）、Claude のセッション ID（`session`）が付きます。
+- workflow の行は Temporal の replay-safe なロガーで書くので、履歴の再生中は書かず、同じ行が再生で増えることはありません。worker が落ちて処理をやり直したときは、同じ行が 2 回書かれることがあります。workflow ID の付かない Temporal の SDK の行（worker の起動など）はファイルに書かず、起動したターミナル（標準エラー）にだけ出します。
+- チケットごとのディレクトリ `tickets/<ID>/` には実装の agent のログだけを置きます。`claude --output-format stream-json --verbose` の標準出力を、実行中にそのまま `implement-<n>.jsonl` に書きます（成功しても失敗しても）。最後の `result` イベントの本文を agent の最後の発言として、失敗したときの Temporal の失敗メッセージと issue のコメントに使います。
+- キュー登録の agent の出力は保存しません。`result` イベントの本文から `RESULT:` 行だけを読みます。結果はその activity の行（`output`）に残ります。
 - 秘密情報（トークンなど）は factory からは書きません。agent が出力したものはそのまま残るので、ログを人に渡すときは中身を確かめます。
 
-チケットのイベントと agent のログのパスは次で出します。ワークスペースのルート（`PARACELL_ROOT` か今いるディレクトリ）で動かします。Temporal には接続しません。
+チケットのイベント（`events/*.jsonl` からそのチケットの行を取り出したもの）と実装の agent のログのパスは次で出します。ワークスペースのルート（`PARACELL_ROOT` か今いるディレクトリ）で動かします。Temporal には接続しません。
 
 ```sh
 paracell-factory log <ID>
