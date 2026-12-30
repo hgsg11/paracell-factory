@@ -1,8 +1,12 @@
 package claude
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -22,13 +26,63 @@ type recordingRunner struct {
 
 func (r *recordingRunner) Output(_ context.Context, cmd command.Command) (string, error) {
 	r.commands = append(r.commands, cmd)
+	if cmd.Stdout != nil {
+		if _, err := io.WriteString(cmd.Stdout, r.output); err != nil {
+			return "", err
+		}
+	}
 	return r.output, r.err
 }
 
-func TestQueueTicket_AC1_プロジェクトルートでPARACELL_CELLを外してclaudeを動かす(t *testing.T) {
-	runner := &recordingRunner{output: "queued 12\nRESULT: queued\n"}
+type agentLog struct {
+	bytes.Buffer
+	closed bool
+}
 
-	_, err := Adapter{Runner: runner, Root: "/project"}.QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
+func (l *agentLog) Close() error {
+	l.closed = true
+	return nil
+}
+
+type recordingLogs struct {
+	opened map[string]*agentLog
+	err    error
+}
+
+func (l *recordingLogs) open(name string) (io.WriteCloser, error) {
+	if l.err != nil {
+		return nil, l.err
+	}
+	if l.opened == nil {
+		l.opened = map[string]*agentLog{}
+	}
+	log := &agentLog{}
+	l.opened[name] = log
+	return log, nil
+}
+
+func (l *recordingLogs) QueueLog(ticketID string) (io.WriteCloser, error) {
+	return l.open(ticketID + "/queue")
+}
+
+func (l *recordingLogs) ImplementLog(ticketID string, attempt int32) (io.WriteCloser, error) {
+	return l.open(fmt.Sprintf("%s/implement-%d", ticketID, attempt))
+}
+
+func testAdapter(runner Runner) Adapter {
+	return Adapter{Runner: runner, Root: "/project", Logs: &recordingLogs{}}
+}
+
+func streamResult(text string) string {
+	assistant, _ := json.Marshal(map[string]any{"type": "assistant", "message": map[string]any{"content": []map[string]string{{"type": "text", "text": "working"}}}})
+	result, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "result": text})
+	return `{"type":"system","subtype":"init"}` + "\n" + string(assistant) + "\n" + string(result) + "\n"
+}
+
+func TestQueueTicket_AC1_プロジェクトルートでPARACELL_CELLを外してclaudeを動かす(t *testing.T) {
+	runner := &recordingRunner{output: streamResult("queued 12\nRESULT: queued\n")}
+
+	_, err := testAdapter(runner).QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
 
 	if err != nil {
 		t.Fatal(err)
@@ -39,6 +93,55 @@ func TestQueueTicket_AC1_プロジェクトルートでPARACELL_CELLを外して
 	}
 	if cmd.Args[2] != "--allowedTools" || !strings.Contains(cmd.Args[3], "Write(//project/.paracell/plans/**)") || !strings.Contains(cmd.Args[3], "Bash(paracell queue:*)") || !strings.Contains(cmd.Args[3], "Bash(gh issue view:*)") {
 		t.Fatalf("allowed tools = %v", cmd.Args[2:])
+	}
+}
+
+func TestAgent_AC3_agentをstream_jsonで動かし出力をチケットのログに書く(t *testing.T) {
+	output := streamResult("RESULT: queued")
+	for _, tc := range []struct {
+		name string
+		log  string
+		run  func(Adapter) error
+	}{
+		{"QueueTicket", "3012/queue", func(a Adapter) error {
+			_, err := a.QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
+			return err
+		}},
+		{"Implement", "3012/implement-2", func(a Adapter) error {
+			_, err := a.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12, Attempt: 2})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &recordingRunner{output: output}
+			logs := &recordingLogs{}
+
+			if err := tc.run(Adapter{Runner: runner, Root: "/project", Logs: logs}); err != nil {
+				t.Fatal(err)
+			}
+
+			args := runner.commands[0].Args
+			if !slices.Equal(args[slices.Index(args, "--output-format"):][:3], streamArgs) {
+				t.Fatalf("args = %q, want %q", args, streamArgs)
+			}
+			log := logs.opened[tc.log]
+			if log == nil || log.String() != output || !log.closed {
+				t.Fatalf("logs = %+v, want %s written and closed", logs.opened, tc.log)
+			}
+		})
+	}
+}
+
+func TestAgent_AC3_ログを開けなければagentを動かさずエラーにする(t *testing.T) {
+	runner := &recordingRunner{}
+	failure := errors.New("permission denied")
+	adapter := Adapter{Runner: runner, Root: "/project", Logs: &recordingLogs{err: failure}}
+
+	_, queueErr := adapter.QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
+	_, implementErr := adapter.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12})
+
+	if !errors.Is(queueErr, failure) || !errors.Is(implementErr, failure) || len(runner.commands) != 0 {
+		t.Fatalf("errors = %v, %v; commands = %v", queueErr, implementErr, runner.commands)
 	}
 }
 
@@ -54,16 +157,20 @@ func claudeArgs(t *testing.T, cmd command.Command) []string {
 	return cmd.Args[len(prefix):]
 }
 
+func argsAfterStream(args []string) []string {
+	return args[2+len(streamArgs):]
+}
+
 func TestImplement_AC1_チケットIDから決まるセッションIDとモデルを渡してparacell_enterでCellの中で動かす(t *testing.T) {
 	runner := &recordingRunner{}
 
-	err := Adapter{Runner: runner, Root: "/project"}.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12, Model: "opus"})
+	_, err := testAdapter(runner).Implement(context.Background(), port.ImplementRequest{Ticket: ticket12, Model: "opus"})
 
 	if err != nil {
 		t.Fatal(err)
 	}
 	args := claudeArgs(t, runner.commands[0])
-	if args[0] != "-p" || !slices.Equal(args[2:], []string{"--session-id", SessionID(ticket12), "--model", "opus"}) {
+	if args[0] != "-p" || !slices.Equal(argsAfterStream(args), []string{"--session-id", SessionID(ticket12), "--model", "opus"}) {
 		t.Fatalf("claude args = %q", args)
 	}
 }
@@ -71,22 +178,22 @@ func TestImplement_AC1_チケットIDから決まるセッションIDとモデ�
 func TestImplement_AC1_activityのリトライでは同じセッションをresumeする(t *testing.T) {
 	runner := &recordingRunner{}
 
-	err := Adapter{Runner: runner, Root: "/project"}.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12, Attempt: 2})
+	_, err := testAdapter(runner).Implement(context.Background(), port.ImplementRequest{Ticket: ticket12, Attempt: 2})
 
 	if err != nil {
 		t.Fatal(err)
 	}
 	args := claudeArgs(t, runner.commands[0])
-	if !slices.Equal(args[2:], []string{"--resume", SessionID(ticket12)}) || !strings.Contains(args[1], "development ticket 3012") {
+	if !slices.Equal(argsAfterStream(args), []string{"--resume", SessionID(ticket12)}) || !strings.Contains(args[1], "development ticket 3012") {
 		t.Fatalf("claude args = %q", args)
 	}
 }
 
 func TestAdapter_AC1_Implementのプロンプトにマーカーもフィードバックの節もない(t *testing.T) {
 	runner := &recordingRunner{}
-	adapter := Adapter{Runner: runner, Root: "/project"}
+	adapter := testAdapter(runner)
 
-	if err := adapter.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12}); err != nil {
+	if _, err := adapter.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12}); err != nil {
 		t.Fatal(err)
 	}
 	for _, cmd := range runner.commands {
@@ -100,25 +207,28 @@ func TestAdapter_AC1_Implementのプロンプトにマーカーもフィード�
 func TestImplement_AC1_モデルが空ならmodelを付けない(t *testing.T) {
 	runner := &recordingRunner{}
 
-	err := Adapter{Runner: runner, Root: "/project"}.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12})
+	_, err := testAdapter(runner).Implement(context.Background(), port.ImplementRequest{Ticket: ticket12})
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := claudeArgs(t, runner.commands[0])[2:]; !slices.Equal(got, []string{"--session-id", SessionID(ticket12)}) {
+	if got := argsAfterStream(claudeArgs(t, runner.commands[0])); !slices.Equal(got, []string{"--session-id", SessionID(ticket12)}) {
 		t.Fatalf("args = %v, want no --model", got)
 	}
 }
 
 func TestAdapter_AC1_claudeの失敗をissue付きで返す(t *testing.T) {
 	failure := errors.New("claude exited with status 1")
-	adapter := Adapter{Runner: &recordingRunner{err: failure}, Root: "/project"}
+	adapter := testAdapter(&recordingRunner{err: failure})
 	calls := map[string]func() error{
 		"QueueTicket": func() error {
 			_, err := adapter.QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
 			return err
 		},
-		"Implement": func() error { return adapter.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12}) },
+		"Implement": func() error {
+			_, err := adapter.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12})
+			return err
+		},
 	}
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
@@ -128,6 +238,28 @@ func TestAdapter_AC1_claudeの失敗をissue付きで返す(t *testing.T) {
 				t.Fatalf("%s error = %v, want the runner error with the issue", name, err)
 			}
 		})
+	}
+}
+
+func TestImplement_AC5_最後のresultの本文を最後の発言として返す(t *testing.T) {
+	runner := &recordingRunner{output: streamResult("Opened o/app#80.")}
+
+	report, err := testAdapter(runner).Implement(context.Background(), port.ImplementRequest{Ticket: ticket12})
+
+	if err != nil || report.Message != "Opened o/app#80." {
+		t.Fatalf("Implement = %+v, %v; want the result text", report, err)
+	}
+}
+
+func TestImplement_AC5_失敗したら最後の発言をエラーに入れる(t *testing.T) {
+	failure := errors.New("exit status 1")
+	assistant := `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"},{"type":"text","text":"gh needs approval, so I stop here."}]}}` + "\n"
+	runner := &recordingRunner{output: assistant + "not json\n", err: failure}
+
+	_, err := testAdapter(runner).Implement(context.Background(), port.ImplementRequest{Ticket: ticket12})
+
+	if !errors.Is(err, failure) || !strings.Contains(err.Error(), "gh needs approval, so I stop here.") {
+		t.Fatalf("Implement error = %v, want the last assistant text and the runner error", err)
 	}
 }
 
@@ -143,9 +275,9 @@ func TestQueueTicket_AC1_最後のRESULT行を結果としそれより前を理�
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			runner := &recordingRunner{output: tc.output}
+			runner := &recordingRunner{output: streamResult(tc.output)}
 
-			report, err := Adapter{Runner: runner, Root: "/project"}.QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
+			report, err := testAdapter(runner).QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
 
 			if err != nil || report != tc.want {
 				t.Fatalf("QueueTicket = %+v, %v; want %+v", report, err, tc.want)
@@ -155,10 +287,10 @@ func TestQueueTicket_AC1_最後のRESULT行を結果としそれより前を理�
 }
 
 func TestQueueTicket_AC1_RESULT行がないか未知の結果ならエラーにする(t *testing.T) {
-	for _, output := range []string{"", "queued 12", "RESULT: queued\nlater text", "RESULT: maybe"} {
+	for _, output := range []string{"", streamResult("queued 12"), streamResult("RESULT: queued\nlater text"), streamResult("RESULT: maybe"), "RESULT: queued"} {
 		runner := &recordingRunner{output: output}
 
-		_, err := Adapter{Runner: runner, Root: "/project"}.QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
+		_, err := testAdapter(runner).QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
 
 		if err == nil || !strings.Contains(err.Error(), "issue o/app#12 (ticket 3012)") {
 			t.Errorf("QueueTicket with output %q = %v, want an error", output, err)
@@ -167,13 +299,13 @@ func TestQueueTicket_AC1_RESULT行がないか未知の結果ならエラーに�
 }
 
 func TestQueueTicket_AC1_指示文にissueの参照とパラセルのIDと動いているチケットの対応表を入れる(t *testing.T) {
-	runner := &recordingRunner{output: "RESULT: queued"}
+	runner := &recordingRunner{output: streamResult("RESULT: queued")}
 	request := port.QueueRequest{Ticket: ticket12, Running: []port.TicketRef{
 		{ID: "4007", Repository: "o/web", Number: 7},
 		{ID: "3009", Repository: "o/app", Number: 9},
 	}}
 
-	if _, err := (Adapter{Runner: runner, Root: "/project"}).QueueTicket(context.Background(), request); err != nil {
+	if _, err := testAdapter(runner).QueueTicket(context.Background(), request); err != nil {
 		t.Fatal(err)
 	}
 
@@ -196,9 +328,9 @@ func TestQueueTicket_AC1_指示文にissueの参照とパラセルのIDと動い
 }
 
 func TestQueueTicket_AC1_動いているチケットがなければ対応表にないと書く(t *testing.T) {
-	runner := &recordingRunner{output: "RESULT: queued"}
+	runner := &recordingRunner{output: streamResult("RESULT: queued")}
 
-	if _, err := (Adapter{Runner: runner, Root: "/project"}).QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12}); err != nil {
+	if _, err := testAdapter(runner).QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -210,7 +342,7 @@ func TestQueueTicket_AC1_動いているチケットがなければ対応表に�
 func TestImplement_AC1_issueを読みPRの本文でissueを参照するよう指示する(t *testing.T) {
 	runner := &recordingRunner{}
 
-	if err := (Adapter{Runner: runner, Root: "/project"}).Implement(context.Background(), port.ImplementRequest{Ticket: ticket12}); err != nil {
+	if _, err := testAdapter(runner).Implement(context.Background(), port.ImplementRequest{Ticket: ticket12}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -248,7 +380,7 @@ func TestImplement_AC1_設定した権限を最初の試行とリトライの両
 	for _, attempt := range []int32{1, 2} {
 		runner := &recordingRunner{}
 
-		err := Adapter{Runner: runner, Root: "/project", Permissions: permissions}.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12, Model: "opus", Attempt: attempt})
+		_, err := Adapter{Runner: runner, Root: "/project", Logs: &recordingLogs{}, Permissions: permissions}.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12, Model: "opus", Attempt: attempt})
 
 		if err != nil {
 			t.Fatal(err)
@@ -260,14 +392,14 @@ func TestImplement_AC1_設定した権限を最初の試行とリトライの両
 }
 
 func TestQueueTicket_AC1_implementの権限はqueueに渡さない(t *testing.T) {
-	runner := &recordingRunner{output: "RESULT: queued\n"}
+	runner := &recordingRunner{output: streamResult("RESULT: queued\n")}
 
-	_, err := Adapter{Runner: runner, Root: "/project", Permissions: Permissions{Mode: "bypassPermissions"}}.QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
+	_, err := Adapter{Runner: runner, Root: "/project", Logs: &recordingLogs{}, Permissions: Permissions{Mode: "bypassPermissions"}}.QueueTicket(context.Background(), port.QueueRequest{Ticket: ticket12})
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if args := runner.commands[0].Args; len(args) != 4 || slices.Contains(args, "--permission-mode") {
+	if args := runner.commands[0].Args; len(args) != 4+len(streamArgs) || slices.Contains(args, "--permission-mode") {
 		t.Fatalf("queue args = %q", args)
 	}
 }

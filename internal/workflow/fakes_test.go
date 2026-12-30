@@ -3,6 +3,7 @@ package workflow_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"sync"
@@ -240,6 +241,7 @@ type fakeAgent struct {
 	queueReport port.QueueReport
 	queueErr    error
 	failures    int
+	lastMessage string
 	onImplement func(ctx context.Context) error
 	queued      []string
 	queueRuns   [][]port.TicketRef
@@ -258,25 +260,25 @@ func (a *fakeAgent) QueueTicket(_ context.Context, request port.QueueRequest) (p
 	return a.queueReport, a.queueErr
 }
 
-func (a *fakeAgent) Implement(ctx context.Context, request port.ImplementRequest) error {
+func (a *fakeAgent) Implement(ctx context.Context, request port.ImplementRequest) (port.ImplementReport, error) {
 	a.mu.Lock()
 	a.implements = append(a.implements, request)
 	hook := a.onImplement
 	a.mu.Unlock()
 	if hook != nil {
-		return hook(ctx)
+		return port.ImplementReport{}, hook(ctx)
 	}
 	return a.nextResult()
 }
 
-func (a *fakeAgent) nextResult() error {
+func (a *fakeAgent) nextResult() (port.ImplementReport, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.failures > 0 {
 		a.failures--
-		return errors.New("claude exited with status 1")
+		return port.ImplementReport{}, errors.New("implementation agent ended with the last message:\nI could not run gh\n\nclaude exited with status 1")
 	}
-	return nil
+	return port.ImplementReport{Message: a.lastMessage}, nil
 }
 
 type factoryFakes struct {
@@ -299,9 +301,56 @@ func testSettings() factoryworkflow.Settings {
 	return factoryworkflow.Settings{MaxImplementing: 3, Model: "opus", NotPlannedPollInterval: time.Minute}
 }
 
+type loggedEvent struct {
+	level   string
+	event   string
+	keyvals map[string]any
+}
+
+type recordingLogger struct {
+	mu     sync.Mutex
+	events []loggedEvent
+}
+
+func (l *recordingLogger) Debug(string, ...any) {}
+
+func (l *recordingLogger) Info(msg string, keyvals ...any) { l.record("INFO", msg, keyvals) }
+
+func (l *recordingLogger) Warn(msg string, keyvals ...any) { l.record("WARN", msg, keyvals) }
+
+func (l *recordingLogger) Error(msg string, keyvals ...any) { l.record("ERROR", msg, keyvals) }
+
+func (l *recordingLogger) record(level string, msg string, keyvals []any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	values := map[string]any{}
+	for i := 0; i+1 < len(keyvals); i += 2 {
+		values[fmt.Sprint(keyvals[i])] = keyvals[i+1]
+	}
+	l.events = append(l.events, loggedEvent{level: level, event: msg, keyvals: values})
+}
+
+func (l *recordingLogger) named(event string) []loggedEvent {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var named []loggedEvent
+	for _, logged := range l.events {
+		if logged.event == event {
+			named = append(named, logged)
+		}
+	}
+	return named
+}
+
 func newEnvironment(t *testing.T, settings factoryworkflow.Settings, fakes factoryFakes) *testsuite.TestWorkflowEnvironment {
 	t.Helper()
+	return newLoggedEnvironment(t, settings, fakes, &recordingLogger{})
+}
+
+func newLoggedEnvironment(t *testing.T, settings factoryworkflow.Settings, fakes factoryFakes, logger *recordingLogger) *testsuite.TestWorkflowEnvironment {
+	t.Helper()
 	var suite testsuite.WorkflowTestSuite
+	suite.SetLogger(logger)
 	env := suite.NewTestWorkflowEnvironment()
 	flows := factoryworkflow.Workflows{Settings: settings}
 	env.RegisterWorkflowWithOptions(flows.Enqueue, workflow.RegisterOptions{Name: factoryworkflow.EnqueueWorkflowName})

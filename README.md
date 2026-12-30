@@ -22,7 +22,7 @@
 
 キュー登録は、headless の `claude -p` が paracell-queue スキルで `paracell queue` を呼んで行います。
 
-状態を持つのはボード（チケット管理）だけです。factory はチケットの状態を記録せず、データベースもファイルも持ちません。workflow は目的ごとに分かれ、イベントやシグナルではつながりません。別の workflow に関わるのは、起動して入力を渡すときだけです。定期的な処理は Schedule が起動し、毎回ボードを読み直して決めます。トリガーを待って常駐する workflow はありません。
+状態を持つのはボード（チケット管理）だけです。factory はチケットの状態を記録せず、データベースを持ちません。ログ（[ログ](#ログ)）はファイルに書きますが、記録であって状態ではなく、factory は読み返しません。workflow は目的ごとに分かれ、イベントやシグナルではつながりません。別の workflow に関わるのは、起動して入力を渡すときだけです。定期的な処理は Schedule が起動し、毎回ボードを読み直して決めます。トリガーを待って常駐する workflow はありません。
 
 | workflow | ID | 起動 | すること |
 | --- | --- | --- | --- |
@@ -135,7 +135,7 @@ go install github.com/hgsg11/paracell-factory/cmd/paracell-factory@latest
    paracell-factory
    ```
 
-   接続先はフラグ、環境変数、既定値の順に決まります。Ctrl-C か SIGTERM で止まります。
+   接続先はフラグ、環境変数、既定値の順に決まります。Ctrl-C か SIGTERM で止まります。ログは `.paracell-factory/logs/` に書きます（[ログ](#ログ)）。
 
    | フラグ | 環境変数 | 既定値 |
    | --- | --- | --- |
@@ -147,19 +147,46 @@ go install github.com/hgsg11/paracell-factory/cmd/paracell-factory@latest
 
 ## 人が手を入れる
 
-- 失敗は状態にせず、失敗ラベル（既定 `要対応`）と issue への 1 回のコメントで知らせます。カードは止まった列に残ります。コメントには止まった段階、paracell やスキルが返したエラー、人がすることを書きます。issue を直してラベルを外すと再試行します。ラベルを付けるのは次の 2 つだけです。
+- 失敗は状態にせず、失敗ラベル（既定 `要対応`）と issue への 1 回のコメントで知らせます。カードは止まった列に残ります。コメントには止まった段階、paracell やスキルが返したエラー、人がすることを書きます。issue を直してラベルを外すと再試行します。ラベルを付けるのは次の 2 つと、実装の agent が失敗したとき（後で書きます。これは再試行しません）だけです。
   - チケットの中身が原因でキューに登録できなかったとき（変更範囲が特定できない、宣言が既存のファイルや plan と矛盾する）。カードは「実装待ち」のままです。
   - `paracell abandon` が失敗したとき。後ろの Plan が依存していて拒否されたときも、ほかのエラーのときも、`paracell abandon` の標準エラーの内容を書きます。`paracell abandon` はリトライしません。ラベルが付いているあいだ not-planned はそのチケットを飛ばし、ラベルが外れると次の回で abandon をやり直します。
 - 前提のチケットがまだキューにないときと enqueue の一時的なエラーはラベルを付けず、次の回に再試行します。
 - `paracell start` が失敗したとき（前のチケットを待っているときを含む）はラベルを付けず、カードは「キュー済み」に残り、dispatch の次の回にまた試します。`paracell start` はその回の中ではリトライしません。
 - Schedule で動く workflow（enqueue、dispatch、finish、withdraw、not-planned）は、あるチケットでエラーになっても次のチケットへ進み、最後にエラーで終わります。次の回がボードを読み直して再試行します。
-- `implement-<ID>` の中のエラー（agent の失敗、PR がない、ボードの書き込みの失敗）は Temporal の activity のリトライに任せます。リトライでも失敗すると、その workflow はエラーで終わり（Failed）、ラベルもコメントも付けません。カードは「実装中」に、paracell のチケットは開始したまま残ります。Failed の workflow を定期的に確かめ、エラーを読んで原因を直してから、`paracell abandon` とボードのカードで手で片付けます。
+- `implement-<ID>` の中のエラー（agent の失敗、PR がない、ボードの書き込みの失敗）は Temporal の activity のリトライに任せます。リトライでも失敗すると、その workflow はエラーで終わり（Failed）、カードは「実装中」に、paracell のチケットは開始したまま残ります。agent が失敗したとき（リトライでも失敗したとき）と、agent が PR を作らずに終わったときは、agent の最後の発言を Temporal の失敗メッセージに入れ、失敗ラベルを付けて issue にもコメントします。ボードの書き込みなどほかのエラーではラベルもコメントも付けません。Failed の workflow を定期的に確かめ、エラーと[ログ](#ログ)を読んで原因を直してから、`paracell abandon` とボードのカードで手で片付けます。ラベルが付いているあいだは not-planned もそのチケットを飛ばすので、片付ける前にラベルを外します。
 
   ```sh
   temporal workflow list --query 'WorkflowType = "implement" AND ExecutionStatus = "Failed"'
   temporal workflow show --workflow-id implement-<ID>
   ```
 - issue を not planned で閉じると、どの段階でもカードを「実装対象外」にします。開始前なら `paracell dequeue` で取り消し、実装中・PRレビュー中なら `paracell abandon` で中止します。実装中に動いている agent は、`implement-<ID>` が 1 分以内に止めます。Cell は残すので、片付けは `paracell clean` で行います。
+
+## ログ
+
+factory はワークスペースのルートの `.paracell-factory/logs/` にログを書きます。Cell の中には置かないので、Cell を消してもログは残ります。古いログは消さないので、要らなくなったら手で消します。
+
+```
+.paracell-factory/logs/
+  events/
+    YYYYMMDD.jsonl            ← 全イベント（チケットのものも、対象0件の回も含む）
+  tickets/
+    <ID>/
+      events.jsonl            ← このチケットのイベント
+      queue.jsonl             ← キュー登録の agent の出力（stream-json）
+      implement-<n>.jsonl     ← 実装の agent の出力（stream-json、activity の試行ごと）
+```
+
+- イベントは 1 行 1 件の JSON です。どの行にも時刻（`time`）、イベント名（`event`）、結果（`result`）、workflow ID（`workflow`）が付き、チケットに関わる行には、さらにチケットの ID（`ticket`）、issue（`issue`）、Claude のセッション ID（`session`）が付きます。enqueue、dispatch、finish、withdraw、not-planned は対象が 0 件の回も 1 行書きます。
+- チケットの ID が付く行は、全体のログ `events/YYYYMMDD.jsonl` と、そのチケットの `tickets/<ID>/events.jsonl` の両方に同じ行を書きます。キュー登録、着手、見送り（前のチケットの待ちや上限で始められなかった）、agent の起動と終了、PR の検出、失敗が残ります。
+- イベントは Temporal の worker のロガーが書きます。workflow のロガーは履歴の再生中は書かないので、同じイベントが再生で増えることはありません。worker が落ちて処理をやり直したときは、同じ行が 2 回書かれることがあります。workflow ID の付かない Temporal の SDK の行（worker の起動など）はファイルに書かず、起動したターミナル（標準エラー）にだけ出します。
+- agent の出力は `claude --output-format stream-json --verbose` の標準出力を、実行中にそのまま `tickets/<ID>/` のファイルに書きます（成功しても失敗しても）。最後の `result` イベントの本文を agent の最後の発言として、キュー登録の結果（`RESULT:` 行）の読み取りと、失敗したときの Temporal の失敗メッセージと issue のコメントに使います。
+- 秘密情報（トークンなど）は factory からは書きません。agent が出力したものはそのまま残るので、ログを人に渡すときは中身を確かめます。
+
+チケットのイベントと agent のログのパスは次で出します。ワークスペースのルート（`PARACELL_ROOT` か今いるディレクトリ）で動かします。Temporal には接続しません。
+
+```sh
+paracell-factory log <ID>
+```
 
 ## フォークして使う
 

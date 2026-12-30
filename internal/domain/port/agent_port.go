@@ -7,7 +7,7 @@ import (
 
 type AgentPort interface {
 	QueueTicket(ctx context.Context, request QueueRequest) (QueueReport, error)
-	Implement(ctx context.Context, request ImplementRequest) error
+	Implement(ctx context.Context, request ImplementRequest) (ImplementReport, error)
 }
 
 type QueueResult string
@@ -41,4 +41,8 @@ type ImplementRequest struct {
 	Ticket  TicketRef
 	Model   string
 	Attempt int32
+}
+
+type ImplementReport struct {
+	Message string
 }

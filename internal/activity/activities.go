@@ -2,6 +2,7 @@ package activity
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
@@ -97,17 +98,40 @@ func (a *Activities) MergedPullRequest(ctx context.Context, ticket port.TicketRe
 }
 
 func (a *Activities) QueueTicket(ctx context.Context, request port.QueueRequest) (port.QueueReport, error) {
-	return whileHeartbeating(ctx, a.HeartbeatInterval, func(ctx context.Context) (port.QueueReport, error) {
+	logAgentStarted(ctx, "queue agent", request.Ticket)
+	report, err := whileHeartbeating(ctx, a.HeartbeatInterval, func(ctx context.Context) (port.QueueReport, error) {
 		return a.Agent.QueueTicket(ctx, request)
 	})
+	logAgentFinished(ctx, "queue agent", request.Ticket, string(report.Result), err)
+	return report, err
 }
 
-func (a *Activities) Implement(ctx context.Context, request port.ImplementRequest) error {
+func (a *Activities) Implement(ctx context.Context, request port.ImplementRequest) (port.ImplementReport, error) {
 	request.Attempt = activity.GetInfo(ctx).Attempt
-	_, err := whileHeartbeating(ctx, a.HeartbeatInterval, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, a.Agent.Implement(ctx, request)
+	logAgentStarted(ctx, "implementation agent", request.Ticket)
+	report, err := whileHeartbeating(ctx, a.HeartbeatInterval, func(ctx context.Context) (port.ImplementReport, error) {
+		return a.Agent.Implement(ctx, request)
 	})
-	return err
+	logAgentFinished(ctx, "implementation agent", request.Ticket, "finished", err, "message", report.Message)
+	return report, err
+}
+
+func ticketKeyvals(ctx context.Context, ticket port.TicketRef) []any {
+	info := activity.GetInfo(ctx)
+	return []any{"workflow", info.WorkflowExecution.ID, "ticket", ticket.ID, "issue", fmt.Sprintf("%s#%d", ticket.Repository, ticket.Number), "attempt", info.Attempt}
+}
+
+func logAgentStarted(ctx context.Context, agent string, ticket port.TicketRef) {
+	activity.GetLogger(ctx).Info(agent+" started", append([]any{"result", "started"}, ticketKeyvals(ctx, ticket)...)...)
+}
+
+func logAgentFinished(ctx context.Context, agent string, ticket port.TicketRef, result string, err error, keyvals ...any) {
+	keyvals = append(ticketKeyvals(ctx, ticket), keyvals...)
+	if err != nil {
+		activity.GetLogger(ctx).Error(agent+" finished", append([]any{"result", "failed", "error", err}, keyvals...)...)
+		return
+	}
+	activity.GetLogger(ctx).Info(agent+" finished", append([]any{"result", result}, keyvals...)...)
 }
 
 type agentOutcome[T any] struct {

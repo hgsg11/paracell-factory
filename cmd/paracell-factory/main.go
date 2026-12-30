@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -13,16 +15,21 @@ import (
 	factory "github.com/hgsg11/paracell-factory/internal"
 	"github.com/hgsg11/paracell-factory/internal/adapter/claude"
 	"github.com/hgsg11/paracell-factory/internal/adapter/command"
+	"github.com/hgsg11/paracell-factory/internal/adapter/eventlog"
 	"github.com/hgsg11/paracell-factory/internal/adapter/githubpr"
 	"github.com/hgsg11/paracell-factory/internal/adapter/githubproject"
 	"github.com/hgsg11/paracell-factory/internal/adapter/paracellcli"
 	factoryconfig "github.com/hgsg11/paracell-factory/internal/config"
+	"github.com/hgsg11/paracell-factory/internal/domain/port"
 	"github.com/hgsg11/paracell-factory/internal/workflow"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/log"
 )
 
 const (
-	usage            = "usage: paracell-factory [--address <host:port>] [--namespace <namespace>] [--task-queue <task-queue>]"
+	usage            = "usage: paracell-factory [--address <host:port>] [--namespace <namespace>] [--task-queue <task-queue>]\n       paracell-factory log <ticket-id>"
+	logUsage         = "usage: paracell-factory log <ticket-id>"
+	logCommand       = "log"
 	defaultAddress   = "localhost:7233"
 	defaultNamespace = "default"
 	defaultTaskQueue = "paracell-factory"
@@ -118,7 +125,33 @@ func requireWorkspace(root string) error {
 	return nil
 }
 
+func newLogStore(root string) *eventlog.Store {
+	return eventlog.NewStore(root, func(ticketID string) string { return claude.SessionID(port.TicketRef{ID: ticketID}) })
+}
+
+func runLog(stdout io.Writer, args []string, root string) error {
+	if len(args) != 1 || args[0] == "" {
+		return errors.New(logUsage)
+	}
+	logs, err := newLogStore(root).TicketLogs(args[0])
+	if err != nil {
+		return err
+	}
+	fmt.Fprint(stdout, logs.Events)
+	fmt.Fprintln(stdout, "\nagent logs:")
+	if len(logs.AgentLogs) == 0 {
+		fmt.Fprintln(stdout, "(none)")
+	}
+	for _, path := range logs.AgentLogs {
+		fmt.Fprintln(stdout, path)
+	}
+	return nil
+}
+
 func run(ctx context.Context, args []string, root string) error {
+	if len(args) > 0 && args[0] == logCommand {
+		return runLog(os.Stdout, args[1:], root)
+	}
 	flags, err := parseConnection(args)
 	if err != nil {
 		return err
@@ -131,7 +164,9 @@ func run(ctx context.Context, args []string, root string) error {
 		return err
 	}
 	connection := resolveConnection(flags, os.Getenv)
-	temporalClient, err := client.Dial(client.Options{HostPort: connection.Address, Namespace: connection.Namespace})
+	logStore := newLogStore(root)
+	logger := eventlog.NewLogger(logStore, log.NewStructuredLogger(slog.New(slog.NewTextHandler(os.Stderr, nil))))
+	temporalClient, err := client.Dial(client.Options{HostPort: connection.Address, Namespace: connection.Namespace, Logger: logger})
 	if err != nil {
 		return fmt.Errorf("connect to Temporal at %s: %w", connection.Address, err)
 	}
@@ -157,7 +192,7 @@ func run(ctx context.Context, args []string, root string) error {
 			FailureLabel:  cfg.Tickets.FailureLabel,
 		},
 		CodeReview: githubpr.Adapter{Runner: execRunner},
-		Agent:      claude.Adapter{Runner: execRunner, Root: root, Permissions: cfg.Implement.Permissions},
+		Agent:      claude.Adapter{Runner: execRunner, Root: root, Logs: logStore, Permissions: cfg.Implement.Permissions},
 	})
 	if err != nil {
 		return err

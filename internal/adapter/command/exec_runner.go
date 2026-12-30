@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -16,6 +17,7 @@ type Command struct {
 	Args     []string
 	Stdin    string
 	UnsetEnv []string
+	Stdout   io.Writer
 }
 
 type ExecRunner struct{}
@@ -27,6 +29,9 @@ func (ExecRunner) Output(ctx context.Context, command Command) (string, error) {
 	cmd.Stdin = strings.NewReader(command.Stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
+	if command.Stdout != nil {
+		cmd.Stdout = io.MultiWriter(&stdout, command.Stdout)
+	}
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		return stdout.String(), fmt.Errorf("%s %s: %w: %s", command.Name, strings.Join(command.Args, " "), err, strings.TrimSpace(stderr.String()))

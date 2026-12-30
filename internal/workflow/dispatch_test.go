@@ -85,7 +85,7 @@ func TestDispatch_AC4_空き枠は上限から実装中の枚数を引いて数�
 	}
 }
 
-func TestDispatch_AC4_空き枠がなければキュー済みを読まず開始しない(t *testing.T) {
+func TestDispatch_AC2_空き枠がなければキュー済みを見送りとして読むだけで開始しない(t *testing.T) {
 	fakes := newFakes()
 	fakes.tracker.implementing = refs("1", "2")
 	fakes.tracker.queued = refs("3")
@@ -99,7 +99,7 @@ func TestDispatch_AC4_空き枠がなければキュー済みを読まず開始�
 	if len(fakes.paracell.started) != 0 {
 		t.Fatalf("start calls = %v, want none", fakes.paracell.started)
 	}
-	if want := []string{"ImplementingTickets"}; !slices.Equal(fakes.tracker.askedQueries(), want) {
+	if want := []string{"ImplementingTickets", "QueuedTickets"}; !slices.Equal(fakes.tracker.askedQueries(), want) {
 		t.Fatalf("queries = %v, want %v", fakes.tracker.askedQueries(), want)
 	}
 }
