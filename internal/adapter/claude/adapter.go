@@ -243,8 +243,11 @@ func implementPrompt(ticket port.TicketRef) string {
 	prompt.WriteString("4. After it commits, read the pull request base from the branch's upstream with `git rev-parse --abbrev-ref @{upstream}` " +
 		"(for example `origin/main` means the base `main`), unless the repository rules name another base.\n" +
 		"5. Push the checked-out branch with `git push -u origin HEAD`.\n")
-	fmt.Fprintf(&prompt, "6. Open the pull request with `gh pr create --repo %s --base <base> --head <branch>`. "+
-		"Write a reference to the issue, %s, in the body of the pull request. If a pull request for the branch already exists, push to it instead of opening another.", ticket.Repository, issueReference(ticket))
+	prompt.WriteString("6. Check each acceptance criterion of the issue against what was committed and verified. " +
+		"A criterion is unmet when its change is missing, for example because a file could not be edited, or when a check it needs could not run.\n")
+	fmt.Fprintf(&prompt, "7. Open the pull request with `gh pr create --repo %s --base <base> --head <branch>`, and add `--draft` when any acceptance criterion is unmet. "+
+		"Write a reference to the issue, %s, in the body of the pull request, and list each unmet acceptance criterion with the reason in the body. "+
+		"If a pull request for the branch already exists, push to it instead of opening another, and when any acceptance criterion is unmet, turn it back into a draft with `gh pr ready --undo`.", ticket.Repository, issueReference(ticket))
 	return prompt.String()
 }
 

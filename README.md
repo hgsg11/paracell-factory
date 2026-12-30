@@ -95,6 +95,7 @@ go install github.com/hgsg11/paracell-factory/cmd/paracell-factory@latest
 2. worktree に `.claude/ticket-to-pr/` がなければ、何も変えずに止まり、理由を最後の発言で伝える。
 3. `/ticket-to-pr-lite:ticket-to-pr <issue の URL>` を実行する。4 回目でも指摘や失敗が残れば commit せずに止まり、残ったものを最後の発言で伝える。
 4. commit したら、ブランチの upstream から PR の base を読み、`git push -u origin HEAD` で push し、`gh pr create` で issue を参照する PR を作る。
+5. PR を作る前に issue の受け入れ条件を 1 つずつ確かめる。満たせなかった条件（ファイルを編集できなかった、必要な確認を実行できなかったなど）が 1 つでもあれば、PR を draft（`--draft`）で作り、満たせなかった条件と理由を本文に書く。PR がすでにあれば `gh pr ready --undo` で draft に戻す。
 
 2 と 3 で止まったときは PR がないので、factory は失敗として記録します（[人が手を入れる](#人が手を入れる)）。そのため次の 2 つが要ります。
 

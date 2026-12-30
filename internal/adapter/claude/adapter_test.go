@@ -462,3 +462,29 @@ func TestQueueTicket_AC1_implementの権限はqueueに渡さない(t *testing.T)
 		t.Fatalf("queue args = %q", args)
 	}
 }
+
+func TestImplement_受け入れ条件を満たせなければPRをdraftで作り満たせなかった条件を本文に書くよう指示する(t *testing.T) {
+	runner := &recordingRunner{}
+
+	if _, err := testAdapter(runner).Implement(context.Background(), port.ImplementRequest{Ticket: ticket12}); err != nil {
+		t.Fatal(err)
+	}
+
+	implement := claudeArgs(t, runner.commands[0])[1]
+	steps := []string{
+		"`git push -u origin HEAD`",
+		"Check each acceptance criterion of the issue",
+		"`gh pr create --repo o/app",
+		"add `--draft` when any acceptance criterion is unmet",
+		"list each unmet acceptance criterion with the reason in the body",
+		"`gh pr ready --undo`",
+	}
+	at := 0
+	for _, step := range steps {
+		index := strings.Index(implement[at:], step)
+		if index < 0 {
+			t.Fatalf("implement prompt does not contain %q after the previous step:\n%s", step, implement)
+		}
+		at += index + len(step)
+	}
+}
