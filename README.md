@@ -12,9 +12,11 @@
   | チケットを完了する | `paracell done <ID>` |
   | チケットを中止する | `paracell abandon <ID>` |
   | 開始前のチケットをキューから外す | `paracell dequeue <ID>` |
+  | チケットの Cell で agent を動かす | `paracell enter <ID> -- claude -p ...` |
 
 - 終了コード。0 なら成功（`start` は開始済みも成功）、0 以外なら失敗で、標準エラーの内容をエラーに付けます。`paracell start` が待ちで開始しなかったのか、ほかのエラーなのかは区別しません。
-- 開始したチケットの Cell のディレクトリが `<プロジェクトのルート>/.paracell/cells/<ID>` にあること（[paracell の README](https://github.com/hgsg11/paracell#ファイル)）。
+- Cell のブランチが `<prefix><ID>` という名前であること（[paracell の README](https://github.com/hgsg11/paracell)）。factory は Cell のディレクトリも prefix も知りません。
+- `paracell enter` が要るので、paracell は 3.2.0 以上が必要です。
 
 `<ID>` はチケットの ID です（[チケットの ID](#チケットの-id)）。paracell から見ると ID はただの文字列で、paracell は変えません。
 
@@ -25,7 +27,7 @@
 | enqueue | Schedule `paracell-enqueue` | 5 分ごと（前の回が動いていれば飛ばす） | ボードを読む。Status が「実装待ち」で、`ticket-<ID>` が動いておらず、失敗ラベルの付いていない open な issue を古い順に、headless の `claude -p` が paracell-queue スキルでキューに登録し、agent が `queued` と報告したら `ticket.enqueued` を発行する。動いている `ticket-<ID>` のうち、カードを「計画中」か「実装対象外」に戻されたものには `ticket.withdraw` を、not planned で閉じられたものには `ticket.not-planned` を送り、`ticket-<ID>` の動いていない not planned の issue はカードを「実装対象外」にする |
 | dispatch | `dispatch` | `ticket-<ID>` がカードを「キュー済み」にした後に出す `dispatch.requested`・`ticket.finished` と、Schedule `paracell-dispatch`（1 時間ごと） | 動いている `ticket-<ID>` をボードの列で待ち（「キュー済み」）と開始済み（「実装中」「PRレビュー中」）に分け、`maxImplementing` から開始済みの数を引いた数まで、待ちのチケットをボードの順に `paracell start <ID> --headless` で開始し、`ticket.started` を発行する。開始に失敗したチケットは飛ばして次へ進み、「キュー済み」に残って次の回にまた試す |
 | ticket | `ticket-<ID>` | `ticket.enqueued` / `ticket.started` | カードを「キュー済み」にしてから `dispatch.requested` を発行する。開始したらカードを「実装中」にして子の `implement-<ID>` を呼び、PR が返ったらカードを「PRレビュー中」にする。`reviewPollInterval` ごとに PR の状態を読み、PR のコメントとレビューは読まない。merged なら `paracell done`、closed なら `paracell abandon` で終える。手順の節目でボードの Status を書く |
-| implement | `implement-<ID>` | `ticket-<ID>` の子 workflow | Cell のディレクトリで `claude -p` に実装から PR 作成までを任せ、PR を返す。状態を持たず、入力はチケットだけ。ボードには書かない。Claude のセッション ID はチケット ID から決まる UUID で、activity のリトライでは同じセッションを `--resume` する |
+| implement | `implement-<ID>` | `ticket-<ID>` の子 workflow | `paracell enter <ID> -- claude -p` で Cell の中の agent に実装から PR 作成までを任せ、PR を返す。agent は必ず Cell の中なので skill は使わず、Issue の読み方、worktree の見つけ方、PR の base（ブランチの upstream）、PR の作り方をプロンプトで渡す。状態を持たず、入力はチケットだけ。ボードには書かない。Claude のセッション ID はチケット ID から決まる UUID で、activity のリトライでは同じセッションを `--resume` する |
 
 どのチケットを扱っているかは、動いている `ticket-<ID>` で決まります。enqueue と dispatch は、Temporal の一覧（`WorkflowType = "ticket" AND ExecutionStatus = "Running"`）でそのチケットの ID を求めます。paracell に、どのチケットが登録済みかは聞きません。
 
@@ -52,7 +54,7 @@ temporal workflow list --query 'WorkflowType = "ticket" AND ExecutionStatus = "R
 1 つのボードに複数のリポジトリの issue を並べられます。factory はボードに並んだ issue をすべて扱い、リポジトリの一覧は設定しません。リポジトリが 1 つだけでも同じ仕組みで動きます。1 枚のチケットが変えるリポジトリは、その issue のあるリポジトリ 1 つです。
 
 - チケットの ID を一意に保つのはボード（チケット管理）の役目です。GitHub Projects のアダプタは、issue の `fullDatabaseId`（GitHub 全体で一意な数。issue がある限り変わらない）を ID にします。factory が ID を作ったり保存したりはしません。
-- ID を使うのは paracell のチケット（`paracell queue <ID>`、`.paracell/plans/<ID>.paths`、`paracell start <ID>` など）、Cell のディレクトリ（`<プロジェクトのルート>/.paracell/cells/<ID>`）、ワークフローの ID（`ticket-<ID>`）です。issue を読み書きするとき（`gh issue … --repo <owner>/<repo> <番号>`）はリポジトリと番号を使います。
+- ID を使うのは paracell のチケット（`paracell queue <ID>`、`.paracell/plans/<ID>.paths`、`paracell start <ID>` など）、`paracell enter <ID>`、Cell のブランチ名の末尾（`<prefix><ID>`）、ワークフローの ID（`ticket-<ID>`）です。issue を読み書きするとき（`gh issue … --repo <owner>/<repo> <番号>`）はリポジトリと番号を使います。
 - `ticket-<ID>` には Temporal の memo `issue` に `<owner>/<repo>#<番号>` を入れます。`temporal workflow list` で issue を見分けるには、JSON で出して memo を読みます。1 つの workflow なら `temporal workflow describe --workflow-id ticket-<ID>` の `Memo` にも出ます。
 
   ```sh
@@ -67,7 +69,7 @@ temporal workflow list --query 'WorkflowType = "ticket" AND ExecutionStatus = "R
   ```
 
 - キュー登録の agent には、issue（`<owner>/<repo>#<番号>`）と paracell のチケットの ID を分けて渡し、いま動いているチケットの ID と issue の対応表も渡します。`paracell planned` の `ISSUE` 列は ID なので、issue の本文に書かれた前のチケットとこの表で突き合わせます。実装の agent には、issue を読み、PR の本文にその issue への参照を書くよう指示します。
-- PR は、Cell のディレクトリとその下の各 worktree（`.git` のあるディレクトリ）で `gh pr view` を実行して探します。見つかった PR が 2 つ以上ならエラーにします。PR の状態は、見つけた PR のリポジトリと番号で読みます。
+- PR は、issue のあるリポジトリの open な PR（`gh pr list --repo <owner>/<repo> --state open`）から、head のブランチ名がチケットの ID で終わるもの（ID の直前は英数字以外）を探します。見つかった PR が 2 つ以上ならエラーにします。PR の状態は、見つけた PR のリポジトリと番号で読みます。
 
 ## インストール
 

@@ -18,8 +18,8 @@ apply here too, with the exceptions below.
   ticket is passed as `TicketRef`, which holds its ID, repository, and issue
   number:
   - `ParacellPort` for paracell. It only gives commands: `StartTicket`,
-    `FinishTicket`, `AbandonTicket`, and `DropTicket` return only an error,
-    and `TicketWorkdir` returns the Cell directory without asking paracell.
+    `FinishTicket`, `AbandonTicket`, and `DropTicket` return only an error.
+    The factory does not know the Cell directory.
   - `TicketTrackerPort` for the board: which tickets are ready, waiting,
     started, withdrawn, or closed as not planned, whether one carries the
     failure label, the `Mark…` commands that set its status, and
@@ -46,7 +46,8 @@ apply here too, with the exceptions below.
   implements `ParacellPort` with the `paracell` command, `githubproject`
   implements `TicketTrackerPort` with `gh api graphql` and `gh issue`,
   `githubpr` implements `CodeReviewPort` with `gh pr`, `claude` implements
-  `AgentPort` with `claude -p`, all through `command`, and `temporal`
+  `AgentPort` with `claude -p` (the implementation agent through
+  `paracell enter`), all through `command`, and `temporal`
   implements `event.Port` with signal-with-start and `RunningTicketsPort`
   with the workflow list.
 - `internal/config` reads `paracell-factory.yaml`. paracell does not read it.
@@ -66,8 +67,11 @@ apply here too, with the exceptions below.
   package. What it needs from paracell is a method of
   `ParacellPort`, which `paracellcli` carries out with a `paracell` command.
 - The contract with paracell is only the command names and arguments, the
-  exit code, the `paracell.yaml` at the workspace root, and the Cell
-  directory `.paracell/cells/<id>` that the paracell README promises.
+  exit code, the `paracell.yaml` at the workspace root, and the Cell branch
+  name `<prefix><ticket-id>` that the paracell README promises. The factory
+  does not know the Cell directory: it runs the implementation agent with
+  `paracell enter <ticket-id> -- claude ...`, which needs paracell 3.2.0 or
+  later.
   The `paracell` command is found on `PATH`. Exit code 0 is success; any other exit code is
   an error that carries the standard error.
 - `internal/domain` imports only the standard library.
@@ -83,18 +87,23 @@ apply here too, with the exceptions below.
   has no list of repositories. A ticket changes one repository, the one
   that holds its issue.
 - Each adapter uses the part of `TicketRef` it needs: `paracellcli` passes
-  only the ID to paracell, the Cell directory is `.paracell/cells/<id>`, and
-  `githubproject` runs `gh issue … --repo <repository> <number>`. The
+  only the ID to paracell, the `claude` adapter runs the implementation
+  agent with `paracell enter <id>`, and `githubproject` runs `gh issue … --repo <repository> <number>`. The
   workflow ID is `ticket-<id>`, and its memo `issue` holds
   `<owner>/<repo>#<number>` so that a person can tell the issue in
   `temporal workflow list`.
-- `githubpr` looks for the pull request in each worktree of the Cell: the
-  Cell directory when it holds `.git`, and each directory under it that
-  holds `.git`. It reports none when it finds none and an error when it
-  finds more than one.
-- The paracell skills read the issue by the ticket ID, so the `claude`
-  prompts tell the agent the issue and the paracell ticket ID apart, and the
-  queue prompt lists the running tickets with their issues.
+- `githubpr` looks for the pull request among the open pull requests of
+  the repository that holds the issue: the one whose head branch ends with
+  the ticket ID, with no letter or digit right before it. It reports none
+  when it finds none and an error when it finds more than one.
+- The implementation agent always runs in a Cell, so its prompt uses no
+  skill and does not check for the Cell: it tells the agent how to read the
+  issue, that the repositories are the git worktrees under the current
+  directory, to take the pull request base from the branch's upstream, and
+  how to push and open the pull request. The queue agent uses the
+  paracell-queue skill, which reads the issue by the ticket ID, so the
+  `claude` prompts tell the agent the issue and the paracell ticket ID
+  apart, and the queue prompt lists the running tickets with their issues.
 
 ## Who does what
 

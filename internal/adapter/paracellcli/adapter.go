@@ -3,7 +3,6 @@ package paracellcli
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 
 	"github.com/hgsg11/paracell-factory/internal/adapter/command"
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
@@ -25,10 +24,6 @@ var _ port.ParacellPort = Adapter{}
 
 func (a Adapter) StartTicket(ctx context.Context, ticket port.TicketRef) error {
 	return a.run(ctx, "start ticket "+ticket.ID, "start", ticket.ID, "--headless")
-}
-
-func (a Adapter) TicketWorkdir(ticket port.TicketRef) string {
-	return filepath.Join(a.Root, ".paracell", "cells", ticket.ID)
 }
 
 func (a Adapter) FinishTicket(ctx context.Context, ticket port.TicketRef) error {

@@ -124,20 +124,39 @@ func queueAllowedTools(root string) string {
 	}, " ")
 }
 
+// Implement runs the implementation agent in the Cell of the ticket through
+// `paracell enter`, so paracell, not the factory, decides where the Cell is.
+// The agent is always in a Cell, so the prompt carries what it needs instead
+// of a skill that would check for one.
 func (a Adapter) Implement(ctx context.Context, request port.ImplementRequest) error {
 	ticket := request.Ticket
-	prompt := fmt.Sprintf("Implement development ticket %s as the single source of truth using the paracell-implement skill, "+
-		"verify its acceptance criteria, commit, push, and create a PR.\n\n%s "+
-		"Write a reference to the issue, %s, in the body of the pull request.", ticket.ID, issueSentence(ticket), issueReference(ticket))
 	session := []string{"--session-id", SessionID(ticket)}
 	if request.Attempt > 1 {
 		session = []string{"--resume", SessionID(ticket)}
 	}
-	args := append(append(append([]string{"-p", prompt}, session...), modelArgs(request.Model)...), permissionArgs(a.Permissions)...)
-	if _, err := a.Runner.Output(ctx, command.Command{Dir: request.Workdir, Name: "claude", Args: args}); err != nil {
+	args := append([]string{"enter", ticket.ID, "--", "claude", "-p", implementPrompt(ticket)}, session...)
+	args = append(append(args, modelArgs(request.Model)...), permissionArgs(a.Permissions)...)
+	if _, err := a.Runner.Output(ctx, command.Command{Dir: a.Root, Name: "paracell", Args: args}); err != nil {
 		return fmt.Errorf("implementation agent for %s: %w", ticketName(request.Ticket), err)
 	}
 	return nil
+}
+
+func implementPrompt(ticket port.TicketRef) string {
+	var prompt strings.Builder
+	fmt.Fprintf(&prompt, "Implement development ticket %s and open a pull request for it.\n\n%s It is the single source of truth.\n\n", ticket.ID, issueSentence(ticket))
+	prompt.WriteString("You are in the paracell Cell of this ticket; do not check for it. " +
+		"The repositories to change are the git worktrees under the current directory (the directories that hold `.git`). " +
+		"Each one is already on the ticket's branch. Follow the `CLAUDE.md` and `.claude/rules/` of each worktree you change.\n\n")
+	prompt.WriteString("1. Implement the ticket and verify its acceptance criteria with the repository's tests and checks.\n" +
+		"2. Before pushing, read the pull request base from the branch's upstream with `git -C <worktree> rev-parse --abbrev-ref @{upstream}` " +
+		"(for example `origin/main` means the base `main`), unless the repository rules name another base.\n" +
+		"3. Commit on the checked-out branch and push it with `git -C <worktree> push -u origin HEAD`.\n")
+	fmt.Fprintf(&prompt, "4. Open the pull request with `gh pr create --repo <owner/repo> --base <base> --head <branch>`. "+
+		"Write a reference to the issue, %s, in the body of the pull request. If a pull request for the branch already exists, push to it instead of opening another.\n\n", issueReference(ticket))
+	prompt.WriteString("Run one command per Bash call, without `cd`, `&&`, `;`, or pipes: use `git -C <worktree>` and `gh --repo`, " +
+		"because a command that needs a permission prompt cannot run here.")
+	return prompt.String()
 }
 
 // issueSentence tells the agent that the paracell ticket ID is not the issue

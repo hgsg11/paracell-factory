@@ -26,7 +26,7 @@ func TestImplement_AC4_Cellでagentを動かしPRを返しボードには触ら�
 	if !lookup.Found || lookup.Number != 77 {
 		t.Fatalf("pull request = %+v, want #77", lookup)
 	}
-	want := port.ImplementRequest{Workdir: "/project/.paracell/cells/71", Ticket: ref("71"), Model: "opus", Attempt: 1}
+	want := port.ImplementRequest{Ticket: ref("71"), Model: "opus", Attempt: 1}
 	if !slices.Equal(fakes.agent.implements, []port.ImplementRequest{want}) {
 		t.Fatalf("implement requests = %+v, want %+v", fakes.agent.implements, want)
 	}

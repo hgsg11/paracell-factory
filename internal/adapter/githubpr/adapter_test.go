@@ -3,8 +3,6 @@ package githubpr
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -29,118 +27,64 @@ func (r *fakeRunner) Output(_ context.Context, cmd command.Command) (string, err
 	return output, nil
 }
 
-// dirRunner answers gh pr view by the directory it runs in. A directory
-// without an answer has no pull request.
-type dirRunner struct {
-	outputs map[string]string
-	errs    map[string]error
-	dirs    []string
-}
+var ticket7 = port.TicketRef{ID: "7", Repository: "o/app", Number: 70}
 
-func (r *dirRunner) Output(_ context.Context, cmd command.Command) (string, error) {
-	r.dirs = append(r.dirs, cmd.Dir)
-	if err := r.errs[cmd.Dir]; err != nil {
-		return "", err
-	}
-	if output, ok := r.outputs[cmd.Dir]; ok {
-		return output, nil
-	}
-	return "", errors.New("gh pr view: exit status 1: no pull requests found for branch \"feat/7\"")
-}
+func TestFindPullRequest_AC1_issueのリポジトリのopenなPRからブランチ名がチケットIDで終わる1つを返す(t *testing.T) {
+	runner := &fakeRunner{outputs: []string{`[
+		{"number":41,"url":"https://github.com/o/app/pull/41","headRefName":"feat/17"},
+		{"number":42,"url":"https://github.com/o/app/pull/42","headRefName":"update/7"},
+		{"number":43,"url":"https://github.com/o/app/pull/43","headRefName":"fix/70"}
+	]`}}
 
-// newCell makes a Cell directory whose worktrees are at the given paths under
-// it. "." makes the Cell directory itself a worktree.
-func newCell(t *testing.T, worktrees ...string) string {
-	t.Helper()
-	cell := t.TempDir()
-	for _, worktree := range worktrees {
-		dir := filepath.Join(cell, worktree)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /repo/.git/worktrees/x\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.MkdirAll(filepath.Join(cell, "notes"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return cell
-}
+	lookup, err := Adapter{Runner: runner}.FindPullRequest(context.Background(), ticket7)
 
-func TestFindPullRequest_AC1_セルの中のworktreeで見つかった1つのPRのリポジトリと番号を返す(t *testing.T) {
-	cell := newCell(t, "app", "web")
-	runner := &dirRunner{outputs: map[string]string{
-		filepath.Join(cell, "web"): `{"number":42,"url":"https://github.com/o/web/pull/42"}`,
-	}}
-
-	lookup, err := Adapter{Runner: runner}.FindPullRequest(context.Background(), cell)
-
-	if err != nil || lookup != (port.PullRequestLookup{Found: true, Repository: "o/web", Number: 42}) {
-		t.Fatalf("FindPullRequest = %+v, %v; want o/web#42", lookup, err)
+	if err != nil || lookup != (port.PullRequestLookup{Found: true, Repository: "o/app", Number: 42}) {
+		t.Fatalf("FindPullRequest = %+v, %v; want o/app#42", lookup, err)
 	}
-	if want := []string{filepath.Join(cell, "app"), filepath.Join(cell, "web")}; !slices.Equal(runner.dirs, want) {
-		t.Fatalf("gh ran in %v, want each worktree %v", runner.dirs, want)
+	want := []string{"pr", "list", "--repo", "o/app", "--state", "open", "--limit", "1000", "--json", "number,url,headRefName"}
+	if len(runner.commands) != 1 || runner.commands[0].Name != "gh" || runner.commands[0].Dir != "" || !slices.Equal(runner.commands[0].Args, want) {
+		t.Fatalf("commands = %+v, want gh %v outside any Cell", runner.commands, want)
 	}
 }
 
-func TestFindPullRequest_AC1_セルのディレクトリがworktreeならそこで探す(t *testing.T) {
-	cell := newCell(t, ".")
-	runner := &fakeRunner{outputs: []string{`{"number":42,"url":"https://github.com/o/r/pull/42"}`}}
+func TestFindPullRequest_AC1_ブランチ名がチケットIDだけでも見つける(t *testing.T) {
+	runner := &fakeRunner{outputs: []string{`[{"number":42,"url":"https://github.com/o/app/pull/42","headRefName":"7"}]`}}
 
-	lookup, err := Adapter{Runner: runner}.FindPullRequest(context.Background(), cell)
+	lookup, err := Adapter{Runner: runner}.FindPullRequest(context.Background(), ticket7)
 
-	if err != nil || lookup != (port.PullRequestLookup{Found: true, Repository: "o/r", Number: 42}) {
-		t.Fatalf("FindPullRequest = %+v, %v; want o/r#42", lookup, err)
-	}
-	if len(runner.commands) != 1 || runner.commands[0].Dir != cell || !slices.Equal(runner.commands[0].Args, []string{"pr", "view", "--json", "number,url"}) {
-		t.Fatalf("commands = %+v, want gh pr view in the Cell directory", runner.commands)
+	if err != nil || lookup.Number != 42 {
+		t.Fatalf("FindPullRequest = %+v, %v; want #42", lookup, err)
 	}
 }
 
-func TestFindPullRequest_AC1_どのworktreeにもPRがなければ見つからないと返す(t *testing.T) {
-	cell := newCell(t, "app", filepath.Join("repos", "web"))
-	runner := &dirRunner{}
+func TestFindPullRequest_AC1_チケットのPRがなければ見つからないと返す(t *testing.T) {
+	runner := &fakeRunner{outputs: []string{`[{"number":41,"url":"https://github.com/o/app/pull/41","headRefName":"feat/17"},{"number":44,"url":"https://github.com/o/app/pull/44","headRefName":"feat/7a"}]`}}
 
-	lookup, err := Adapter{Runner: runner}.FindPullRequest(context.Background(), cell)
+	lookup, err := Adapter{Runner: runner}.FindPullRequest(context.Background(), ticket7)
 
 	if err != nil || lookup.Found {
 		t.Fatalf("FindPullRequest = %+v, %v; want not found", lookup, err)
 	}
-	if want := []string{filepath.Join(cell, "app"), filepath.Join(cell, "repos", "web")}; !slices.Equal(runner.dirs, want) {
-		t.Fatalf("gh ran in %v, want %v", runner.dirs, want)
-	}
-}
-
-func TestFindPullRequest_AC1_worktreeがなければghを呼ばずに見つからないと返す(t *testing.T) {
-	runner := &dirRunner{}
-
-	lookup, err := Adapter{Runner: runner}.FindPullRequest(context.Background(), newCell(t))
-
-	if err != nil || lookup.Found || len(runner.dirs) != 0 {
-		t.Fatalf("FindPullRequest = %+v, %v, gh ran in %v; want not found without gh", lookup, err, runner.dirs)
-	}
 }
 
 func TestFindPullRequest_AC1_2つ以上のPRが見つかればエラーにする(t *testing.T) {
-	cell := newCell(t, "app", "web")
-	runner := &dirRunner{outputs: map[string]string{
-		filepath.Join(cell, "app"): `{"number":7,"url":"https://github.com/o/app/pull/7"}`,
-		filepath.Join(cell, "web"): `{"number":42,"url":"https://github.com/o/web/pull/42"}`,
-	}}
+	runner := &fakeRunner{outputs: []string{`[
+		{"number":7,"url":"https://github.com/o/app/pull/7","headRefName":"feat/7"},
+		{"number":42,"url":"https://github.com/o/app/pull/42","headRefName":"update/7"}
+	]`}}
 
-	lookup, err := Adapter{Runner: runner}.FindPullRequest(context.Background(), cell)
+	lookup, err := Adapter{Runner: runner}.FindPullRequest(context.Background(), ticket7)
 
-	if err == nil || lookup.Found || !strings.Contains(err.Error(), "o/app#7") || !strings.Contains(err.Error(), "o/web#42") {
+	if err == nil || lookup.Found || !strings.Contains(err.Error(), "o/app#7") || !strings.Contains(err.Error(), "o/app#42") {
 		t.Fatalf("FindPullRequest = %+v, %v; want an error naming both pull requests", lookup, err)
 	}
 }
 
-func TestFindPullRequest_AC1_ほかのエラーは見つからないとせずに返す(t *testing.T) {
-	failure := errors.New("gh pr view: exit status 1: could not resolve host")
+func TestFindPullRequest_AC1_ghのエラーは見つからないとせずに返す(t *testing.T) {
+	failure := errors.New("gh pr list: exit status 1: could not resolve host")
 	adapter := Adapter{Runner: &fakeRunner{err: failure}}
 
-	lookup, err := adapter.FindPullRequest(context.Background(), newCell(t, "."))
+	lookup, err := adapter.FindPullRequest(context.Background(), ticket7)
 
 	if !errors.Is(err, failure) || lookup.Found {
 		t.Fatalf("FindPullRequest = %+v, %v; want the gh error", lookup, err)
@@ -148,10 +92,10 @@ func TestFindPullRequest_AC1_ほかのエラーは見つからないとせずに
 }
 
 func TestFindPullRequest_AC1_不正なJSONやURLはエラーにする(t *testing.T) {
-	for _, output := range []string{"not json", `{"number":42,"url":"https://github.com/o/r/issues/42"}`, `{"number":42}`} {
+	for _, output := range []string{"not json", `[{"number":42,"url":"https://github.com/o/app/issues/42","headRefName":"feat/7"}]`, `[{"number":42,"headRefName":"feat/7"}]`} {
 		adapter := Adapter{Runner: &fakeRunner{outputs: []string{output}}}
 
-		lookup, err := adapter.FindPullRequest(context.Background(), newCell(t, "."))
+		lookup, err := adapter.FindPullRequest(context.Background(), ticket7)
 
 		if err == nil || lookup.Found {
 			t.Errorf("FindPullRequest with %s = %+v, %v; want an error", output, lookup, err)

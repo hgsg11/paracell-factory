@@ -70,10 +70,6 @@ func (p *fakeParacell) StartTicket(_ context.Context, ticket port.TicketRef) err
 	return err
 }
 
-func (p *fakeParacell) TicketWorkdir(ticket port.TicketRef) string {
-	return "/project/.paracell/cells/" + ticket.ID
-}
-
 func (p *fakeParacell) FinishTicket(_ context.Context, ticket port.TicketRef) error {
 	issue := ticket.ID
 	p.mu.Lock()
@@ -268,7 +264,7 @@ type fakeCodeReview struct {
 	stateArgs  []string
 }
 
-func (c *fakeCodeReview) FindPullRequest(context.Context, string) (port.PullRequestLookup, error) {
+func (c *fakeCodeReview) FindPullRequest(context.Context, port.TicketRef) (port.PullRequestLookup, error) {
 	return c.lookup, c.lookupErr
 }
 

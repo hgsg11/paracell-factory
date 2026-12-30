@@ -38,7 +38,6 @@ type QueueReport struct {
 }
 
 type ImplementRequest struct {
-	Workdir string
 	Ticket  TicketRef
 	Model   string
 	Attempt int32

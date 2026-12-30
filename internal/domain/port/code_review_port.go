@@ -6,7 +6,7 @@ import (
 )
 
 type CodeReviewPort interface {
-	FindPullRequest(ctx context.Context, workdir string) (PullRequestLookup, error)
+	FindPullRequest(ctx context.Context, ticket TicketRef) (PullRequestLookup, error)
 	PullRequestState(ctx context.Context, repository string, number int) (PullRequestState, error)
 }
 

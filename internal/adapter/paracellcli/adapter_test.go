@@ -102,17 +102,3 @@ func TestAdapter_AC5_実際のコマンドが失敗したら標準エラーの�
 		t.Fatalf("AbandonTicket error = %v, want the command line once, got %d times", err, got)
 	}
 }
-
-func TestAdapter_AC5_TicketWorkdirはコマンドを呼ばずにセルのディレクトリを返す(t *testing.T) {
-	runner := &fakeRunner{}
-	adapter := Adapter{Runner: runner, Root: "/project"}
-
-	workdir := adapter.TicketWorkdir(ticket)
-
-	if workdir != filepath.Join("/project", ".paracell", "cells", "3007") {
-		t.Fatalf("TicketWorkdir = %q, want /project/.paracell/cells/3007", workdir)
-	}
-	if len(runner.commands) != 0 {
-		t.Fatalf("commands = %+v, want none", runner.commands)
-	}
-}

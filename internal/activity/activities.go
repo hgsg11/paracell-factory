@@ -25,10 +25,6 @@ func (a *Activities) StartTicket(ctx context.Context, ticket port.TicketRef) err
 	return a.Paracell.StartTicket(ctx, ticket)
 }
 
-func (a *Activities) TicketWorkdir(_ context.Context, ticket port.TicketRef) (string, error) {
-	return a.Paracell.TicketWorkdir(ticket), nil
-}
-
 func (a *Activities) FinishTicket(ctx context.Context, ticket port.TicketRef) error {
 	return a.Paracell.FinishTicket(ctx, ticket)
 }
@@ -97,8 +93,8 @@ func (a *Activities) ReportFailure(ctx context.Context, ticket port.TicketRef, m
 	return a.TicketTracker.ReportFailure(ctx, ticket, message)
 }
 
-func (a *Activities) FindPullRequest(ctx context.Context, workdir string) (port.PullRequestLookup, error) {
-	return a.CodeReview.FindPullRequest(ctx, workdir)
+func (a *Activities) FindPullRequest(ctx context.Context, ticket port.TicketRef) (port.PullRequestLookup, error) {
+	return a.CodeReview.FindPullRequest(ctx, ticket)
 }
 
 func (a *Activities) PullRequestState(ctx context.Context, repository string, number int) (port.PullRequestState, error) {

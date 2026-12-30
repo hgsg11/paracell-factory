@@ -42,43 +42,55 @@ func TestQueueTicket_AC1_プロジェクトルートでPARACELL_CELLを外して
 	}
 }
 
-func TestImplement_AC1_チケットIDから決まるセッションIDとモデルを渡してworktreeで動かす(t *testing.T) {
+// claudeArgs checks that the command runs claude in the Cell of ticket12
+// through `paracell enter` from the project root, and returns the arguments
+// after `claude`.
+func claudeArgs(t *testing.T, cmd command.Command) []string {
+	t.Helper()
+	prefix := []string{"enter", "3012", "--", "claude"}
+	if cmd.Dir != "/project" || cmd.Name != "paracell" || len(cmd.Args) < len(prefix) || !slices.Equal(cmd.Args[:len(prefix)], prefix) {
+		t.Fatalf("command = %+v, want paracell enter 3012 -- claude in /project", cmd)
+	}
+	return cmd.Args[len(prefix):]
+}
+
+func TestImplement_AC1_チケットIDから決まるセッションIDとモデルを渡してparacell_enterでCellの中で動かす(t *testing.T) {
 	runner := &recordingRunner{}
 
-	err := Adapter{Runner: runner}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12, Model: "opus"})
+	err := Adapter{Runner: runner, Root: "/project"}.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12, Model: "opus"})
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := runner.commands[0]
-	if cmd.Dir != "/cells/12" || !slices.Equal(cmd.Args[2:], []string{"--session-id", SessionID(ticket12), "--model", "opus"}) {
-		t.Fatalf("command = %+v", cmd)
+	args := claudeArgs(t, runner.commands[0])
+	if args[0] != "-p" || !slices.Equal(args[2:], []string{"--session-id", SessionID(ticket12), "--model", "opus"}) {
+		t.Fatalf("claude args = %q", args)
 	}
 }
 
 func TestImplement_AC1_activityのリトライでは同じセッションをresumeする(t *testing.T) {
 	runner := &recordingRunner{}
 
-	err := Adapter{Runner: runner}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12, Attempt: 2})
+	err := Adapter{Runner: runner, Root: "/project"}.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12, Attempt: 2})
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := runner.commands[0]
-	if !slices.Equal(cmd.Args[2:], []string{"--resume", SessionID(ticket12)}) || !strings.Contains(cmd.Args[1], "development ticket 3012") {
-		t.Fatalf("command = %+v", cmd)
+	args := claudeArgs(t, runner.commands[0])
+	if !slices.Equal(args[2:], []string{"--resume", SessionID(ticket12)}) || !strings.Contains(args[1], "development ticket 3012") {
+		t.Fatalf("claude args = %q", args)
 	}
 }
 
 func TestAdapter_AC1_Implementのプロンプトにマーカーもフィードバックの節もない(t *testing.T) {
 	runner := &recordingRunner{}
-	adapter := Adapter{Runner: runner}
+	adapter := Adapter{Runner: runner, Root: "/project"}
 
-	if err := adapter.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12}); err != nil {
+	if err := adapter.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12}); err != nil {
 		t.Fatal(err)
 	}
 	for _, cmd := range runner.commands {
-		prompt := cmd.Args[1]
+		prompt := claudeArgs(t, cmd)[1]
 		if strings.Contains(prompt, "<!--") || strings.Contains(prompt, "Start every comment") || strings.Contains(prompt, "feedback on your pull request") {
 			t.Errorf("prompt carries a marker or feedback section:\n%s", prompt)
 		}
@@ -88,12 +100,12 @@ func TestAdapter_AC1_Implementのプロンプトにマーカーもフィード�
 func TestImplement_AC1_モデルが空ならmodelを付けない(t *testing.T) {
 	runner := &recordingRunner{}
 
-	err := Adapter{Runner: runner}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12})
+	err := Adapter{Runner: runner, Root: "/project"}.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12})
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := runner.commands[0].Args[2:]; !slices.Equal(got, []string{"--session-id", SessionID(ticket12)}) {
+	if got := claudeArgs(t, runner.commands[0])[2:]; !slices.Equal(got, []string{"--session-id", SessionID(ticket12)}) {
 		t.Fatalf("args = %v, want no --model", got)
 	}
 }
@@ -198,15 +210,18 @@ func TestQueueTicket_AC1_動いているチケットがなければ対応表に�
 func TestImplement_AC1_issueを読みPRの本文でissueを参照するよう指示する(t *testing.T) {
 	runner := &recordingRunner{}
 
-	if err := (Adapter{Runner: runner}).Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/3012", Ticket: ticket12}); err != nil {
+	if err := (Adapter{Runner: runner, Root: "/project"}).Implement(context.Background(), port.ImplementRequest{Ticket: ticket12}); err != nil {
 		t.Fatal(err)
 	}
 
-	implement := runner.commands[0].Args[1]
-	for _, part := range []string{"development ticket 3012", "paracell-implement", "gh issue view 12 --repo o/app", "o/app#12, in the body of the pull request"} {
+	implement := claudeArgs(t, runner.commands[0])[1]
+	for _, part := range []string{"development ticket 3012", "gh issue view 12 --repo o/app", "o/app#12, in the body of the pull request", "rev-parse --abbrev-ref @{upstream}", "gh pr create"} {
 		if !strings.Contains(implement, part) {
 			t.Errorf("implement prompt does not contain %q:\n%s", part, implement)
 		}
+	}
+	if strings.Contains(implement, "paracell-implement") || strings.Contains(implement, "PARACELL_CELL") {
+		t.Errorf("implement prompt names the skill or the Cell check:\n%s", implement)
 	}
 }
 
@@ -233,7 +248,7 @@ func TestImplement_AC1_設定した権限を最初の試行とリトライの両
 	for _, attempt := range []int32{1, 2} {
 		runner := &recordingRunner{}
 
-		err := Adapter{Runner: runner, Permissions: permissions}.Implement(context.Background(), port.ImplementRequest{Workdir: "/cells/12", Ticket: ticket12, Model: "opus", Attempt: attempt})
+		err := Adapter{Runner: runner, Root: "/project", Permissions: permissions}.Implement(context.Background(), port.ImplementRequest{Ticket: ticket12, Model: "opus", Attempt: attempt})
 
 		if err != nil {
 			t.Fatal(err)

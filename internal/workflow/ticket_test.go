@@ -60,7 +60,7 @@ func TestTicket_AC4_正常に進むとMarkQueuedからMarkDoneまでをこの順
 		t.Fatalf("implement calls = %+v, want 1", fakes.agent.implements)
 	}
 	request := fakes.agent.implements[0]
-	if request.Workdir != "/project/.paracell/cells/31" || request.Ticket != ref("31") || request.Model != "opus" {
+	if request.Ticket != ref("31") || request.Model != "opus" {
 		t.Fatalf("implement request = %+v", request)
 	}
 	if !slices.Equal(fakes.paracell.finished, []string{"31"}) {
