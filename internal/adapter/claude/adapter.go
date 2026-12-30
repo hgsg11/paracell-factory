@@ -226,21 +226,30 @@ func assistantText(event streamEvent) string {
 	return strings.Join(texts, "\n")
 }
 
+// implementPrompt hands the implementation to ticket-to-pr-lite, which loops
+// implementation, verification, and reviews until it commits, and keeps the
+// push and the pull request with the agent.
 func implementPrompt(ticket port.TicketRef) string {
 	var prompt strings.Builder
-	fmt.Fprintf(&prompt, "Implement development ticket %s and open a pull request for it.\n\n%s It is the single source of truth.\n\n", ticket.ID, issueSentence(ticket))
-	prompt.WriteString("You are in the paracell Cell of this ticket; do not check for it. " +
-		"The repositories to change are the git worktrees under the current directory (the directories that hold `.git`). " +
-		"Each one is already on the ticket's branch. Follow the `CLAUDE.md` and `.claude/rules/` of each worktree you change.\n\n")
-	prompt.WriteString("1. Implement the ticket and verify its acceptance criteria with the repository's tests and checks.\n" +
-		"2. Before pushing, read the pull request base from the branch's upstream with `git -C <worktree> rev-parse --abbrev-ref @{upstream}` " +
+	fmt.Fprintf(&prompt, "Implement development ticket %s with ticket-to-pr-lite and open a pull request for it.\n\n%s It is the single source of truth.\n\n", ticket.ID, issueSentence(ticket))
+	fmt.Fprintf(&prompt, "You are in the paracell Cell of this ticket; do not check for it. "+
+		"The repository to change is %s. Its worktree is the git worktree under the current directory (a directory that holds `.git`) whose `origin` is that repository, "+
+		"and it is already on the ticket's branch.\n\n", ticket.Repository)
+	prompt.WriteString("1. Move to the worktree with a Bash call that runs only `cd <worktree>`.\n" +
+		"2. If the worktree has no `.claude/ticket-to-pr/` directory, change nothing, do not push, do not open a pull request, and stop. " +
+		"Say in your last message that the repository has no `.claude/ticket-to-pr/`, so ticket-to-pr-lite cannot implement the ticket.\n")
+	fmt.Fprintf(&prompt, "3. In the worktree, run `/ticket-to-pr-lite:ticket-to-pr %s` and let it implement, verify, and review the ticket until it commits. "+
+		"If it stops without committing, do not push, do not open a pull request, and stop. Say in your last message which checks or findings remain.\n", issueURL(ticket))
+	prompt.WriteString("4. After it commits, read the pull request base from the branch's upstream with `git rev-parse --abbrev-ref @{upstream}` " +
 		"(for example `origin/main` means the base `main`), unless the repository rules name another base.\n" +
-		"3. Commit on the checked-out branch and push it with `git -C <worktree> push -u origin HEAD`.\n")
-	fmt.Fprintf(&prompt, "4. Open the pull request with `gh pr create --repo <owner/repo> --base <base> --head <branch>`. "+
-		"Write a reference to the issue, %s, in the body of the pull request. If a pull request for the branch already exists, push to it instead of opening another.\n\n", issueReference(ticket))
-	prompt.WriteString("Run one command per Bash call, without `cd`, `&&`, `;`, or pipes: use `git -C <worktree>` and `gh --repo`, " +
-		"because a command that needs a permission prompt cannot run here.")
+		"5. Push the checked-out branch with `git push -u origin HEAD`.\n")
+	fmt.Fprintf(&prompt, "6. Open the pull request with `gh pr create --repo %s --base <base> --head <branch>`. "+
+		"Write a reference to the issue, %s, in the body of the pull request. If a pull request for the branch already exists, push to it instead of opening another.", ticket.Repository, issueReference(ticket))
 	return prompt.String()
+}
+
+func issueURL(ticket port.TicketRef) string {
+	return fmt.Sprintf("https://github.com/%s/issues/%d", ticket.Repository, ticket.Number)
 }
 
 // issueSentence tells the agent that the paracell ticket ID is not the issue

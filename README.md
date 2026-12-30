@@ -28,7 +28,7 @@
 | --- | --- | --- | --- |
 | enqueue | `enqueue` | Schedule `paracell-enqueue`（5 分ごと） | Status が「実装待ち」で失敗ラベルの付いていない open な issue を古い順に、headless の `claude -p` が paracell-queue スキルでキューに登録し、agent が `queued` と報告したらカードを「キュー済み」にする |
 | dispatch | `dispatch` | Schedule `paracell-dispatch`（30 秒ごと） | `maxImplementing` から「実装中」のカードの枚数を引いた空き枠のぶんだけ、「キュー済み」の open な issue をボードの順に `paracell start <ID> --headless` で開始し、カードを「実装中」にして `implement-<ID>` を起動する。`implement-<ID>` は待たず、覚えない。開始に失敗したチケットは飛ばして次へ進み、「キュー済み」に残って次の回にまた試す |
-| implement | `implement-<ID>` | dispatch | `paracell enter <ID> -- claude -p` で Cell の中の agent に実装から PR 作成までを任せ、PR ができたらカードを「PRレビュー中」にする。agent が動いているあいだ 1 分ごとに issue を読み、not planned で閉じられていたら agent を止めてカードを動かさずに終わる。agent は必ず Cell の中なので skill は使わず、Issue の読み方、worktree の見つけ方、PR の base（ブランチの upstream）、PR の作り方をプロンプトで渡す。状態を持たず、入力はチケットだけ。Claude のセッション ID はチケット ID から決まる UUID で、activity のリトライでは同じセッションを `--resume` する |
+| implement | `implement-<ID>` | dispatch | `paracell enter <ID> -- claude -p` で Cell の中の agent に実装から PR 作成までを任せ、PR ができたらカードを「PRレビュー中」にする。agent が動いているあいだ 1 分ごとに issue を読み、not planned で閉じられていたら agent を止めてカードを動かさずに終わる。実装は ticket-to-pr-lite が担う（[実装の agent](#実装の-agent)）。agent は issue のリポジトリの worktree に `cd` で移って `/ticket-to-pr-lite:ticket-to-pr <issue の URL>` を実行し、それが commit したら PR の base（ブランチの upstream）を読んで push し、PR を作る。状態を持たず、入力はチケットだけ。Claude のセッション ID はチケット ID から決まる UUID で、activity のリトライでは同じセッションを `--resume` する |
 | finish | `finish` | Schedule `paracell-finish`（1 分ごと） | 「PRレビュー中」のカードのうち PR が merged のものを `paracell done` で終え、カードを「Done」にする。merged 以外は何もしない。PR のコメントとレビューは読まない |
 | withdraw | `withdraw` | Schedule `paracell-withdraw`（1 分ごと） | 人が「計画中」か「実装対象外」に戻した open な issue を `paracell dequeue` でキューから外す。カードは人が置いた列のまま |
 | not-planned | `not-planned` | Schedule `paracell-not-planned`（1 分ごと） | not planned で閉じられた issue を、開始前（カードが「実装中」「PRレビュー中」以外）なら `paracell dequeue`、開始後なら `paracell abandon` で終え、カードを「実装対象外」にする |
@@ -86,6 +86,22 @@ go install github.com/hgsg11/paracell-factory/cmd/paracell-factory@latest
 ```
 
 `paracell`、`gh`、`claude`、`temporal` は別に入れて PATH に置きます。`paracell-factory` は `paracell` を PATH から探します。
+
+### 実装の agent
+
+チケットの実装は [paracell](https://github.com/hgsg11/paracell) の ticket-to-pr-lite が担います。実装・検証・観点ごとのレビューを指摘がなくなるまで繰り返し、commit で終わる plugin です。Cell の中の agent は次の順に動きます。
+
+1. issue のリポジトリの worktree に、`cd <worktree>` だけの Bash 呼び出しで移る。
+2. worktree に `.claude/ticket-to-pr/` がなければ、何も変えずに止まり、理由を最後の発言で伝える。
+3. `/ticket-to-pr-lite:ticket-to-pr <issue の URL>` を実行する。4 回目でも指摘や失敗が残れば commit せずに止まり、残ったものを最後の発言で伝える。
+4. commit したら、ブランチの upstream から PR の base を読み、`git push -u origin HEAD` で push し、`gh pr create` で issue を参照する PR を作る。
+
+2 と 3 で止まったときは PR がないので、factory は失敗として記録します（[人が手を入れる](#人が手を入れる)）。そのため次の 2 つが要ります。
+
+- ticket-to-pr-lite の plugin を、worker を動かすユーザーの Claude Code に user 単位（`--scope user`）で入れる。Cell の worktree はチケットごとに作られるので、project 単位では入りません。
+- 対象のリポジトリそれぞれに `.claude/ticket-to-pr/` を置く（ticket-to-pr-lite の `install` スキルで置けます）。
+
+agent への指示は shell のコマンドの書き方を縛りません。agent に何を許すかは `paracell-factory.yaml` の `implement.permissionMode`（たとえば `bypassPermissions`）と `disallowedTools` で決めます（[起動する](#起動する) の 2）。
 
 ## すぐ使い始める（`paracell-factory init`）
 
@@ -162,7 +178,7 @@ paracell-factory init --repo <owner>/<name> [--owner <login>] [--title <title>] 
      maxImplementing: 3            # 同時に開始しておくチケットの上限。省略時 3
    implement:
      model: opus                   # claude -p の --model。省略時は claude の既定
-     permissionMode: acceptEdits   # claude -p の --permission-mode。省略時は渡さない
+     permissionMode: bypassPermissions # claude -p の --permission-mode。省略時は渡さない
      allowedTools:                 # claude -p の --allowedTools。省略時は渡さない
        - "Bash(git *)"
        - "Bash(gh *)"
