@@ -356,6 +356,66 @@ func TestImplement_AC1_issueを読みPRの本文でissueを参照するよう指
 	}
 }
 
+func TestImplement_AC2_worktreeに移りticket_to_pr_liteを実行しcommit後にpushとPRの順で指示する(t *testing.T) {
+	runner := &recordingRunner{}
+
+	if _, err := testAdapter(runner).Implement(context.Background(), port.ImplementRequest{Ticket: ticket12}); err != nil {
+		t.Fatal(err)
+	}
+
+	implement := claudeArgs(t, runner.commands[0])[1]
+	steps := []string{
+		"runs only `cd <worktree>`",
+		"`/ticket-to-pr-lite:ticket-to-pr https://github.com/o/app/issues/12`",
+		"After it commits",
+		"rev-parse --abbrev-ref @{upstream}",
+		"`git push -u origin HEAD`",
+		"`gh pr create --repo o/app",
+	}
+	at := 0
+	for _, step := range steps {
+		index := strings.Index(implement[at:], step)
+		if index < 0 {
+			t.Fatalf("implement prompt does not contain %q after the previous step:\n%s", step, implement)
+		}
+		at += index + len(step)
+	}
+}
+
+func TestImplement_AC3_ticket_to_prがなければ何も変えずPRなしで止まり理由を最後の発言で伝えるよう指示する(t *testing.T) {
+	runner := &recordingRunner{}
+
+	if _, err := testAdapter(runner).Implement(context.Background(), port.ImplementRequest{Ticket: ticket12}); err != nil {
+		t.Fatal(err)
+	}
+
+	implement := claudeArgs(t, runner.commands[0])[1]
+	for _, part := range []string{
+		"If the worktree has no `.claude/ticket-to-pr/` directory, change nothing, do not push, do not open a pull request, and stop.",
+		"Say in your last message that the repository has no `.claude/ticket-to-pr/`",
+		"If it stops without committing, do not push, do not open a pull request, and stop.",
+	} {
+		if !strings.Contains(implement, part) {
+			t.Errorf("implement prompt does not contain %q:\n%s", part, implement)
+		}
+	}
+}
+
+func TestImplement_AC4_cdやパイプを禁じる指示を書かない(t *testing.T) {
+	runner := &recordingRunner{}
+
+	if _, err := testAdapter(runner).Implement(context.Background(), port.ImplementRequest{Ticket: ticket12}); err != nil {
+		t.Fatal(err)
+	}
+
+	implement := claudeArgs(t, runner.commands[0])[1]
+	for _, part := range []string{"without `cd`", "`&&`", "pipes", "one command per Bash call"} {
+		if strings.Contains(implement, part) {
+			t.Errorf("implement prompt contains %q:\n%s", part, implement)
+		}
+	}
+}
+
 func TestSessionID_AC1_同じチケットIDなら同じUUIDで違うチケットIDなら違うUUIDになる(t *testing.T) {
 	other := port.TicketRef{ID: "3013", Repository: "o/app", Number: 12}
 
