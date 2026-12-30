@@ -26,6 +26,15 @@ func agentContext(ctx workflow.Context) workflow.Context {
 	})
 }
 
+// pollContext runs a read that is repeated on a timer once, without a retry:
+// the next poll tries again.
+func pollContext(ctx workflow.Context) workflow.Context {
+	return workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: 5 * time.Minute,
+		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
+	})
+}
+
 func singleAttemptContext(ctx workflow.Context) workflow.Context {
 	return workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 30 * time.Minute,

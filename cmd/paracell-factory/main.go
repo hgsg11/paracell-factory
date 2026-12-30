@@ -142,10 +142,9 @@ func run(ctx context.Context, args []string, root string) error {
 	factoryWorker, err := factory.NewWorker(ctx, temporalClient, factory.Options{
 		TaskQueue: connection.TaskQueue,
 		Settings: workflow.Settings{
-			MaxImplementing:     cfg.Dispatch.MaxImplementing,
-			Model:               cfg.Implement.Model,
-			ReviewPollInterval:  cfg.Implement.ReviewPollInterval,
-			FailurePollInterval: factoryconfig.FailurePollInterval,
+			MaxImplementing:        cfg.Dispatch.MaxImplementing,
+			Model:                  cfg.Implement.Model,
+			NotPlannedPollInterval: factoryconfig.NotPlannedPollInterval,
 		},
 	}, factory.Ports{
 		Paracell: paracellcli.Adapter{Runner: execRunner, Root: root},

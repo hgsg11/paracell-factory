@@ -3,7 +3,6 @@ package workflow_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strconv"
 	"sync"
@@ -13,43 +12,16 @@ import (
 	"github.com/hgsg11/paracell-factory/internal/activity"
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
 	factoryworkflow "github.com/hgsg11/paracell-factory/internal/workflow"
-	"github.com/hgsg11/paracell-factory/internal/workflow/event"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 )
-
-type fakeRunning struct {
-	mu     sync.Mutex
-	issues []string
-	calls  int
-}
-
-func (r *fakeRunning) RunningTickets(context.Context) ([]string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls++
-	return slices.Clone(r.issues), nil
-}
-
-func (r *fakeRunning) setIssues(issues []string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.issues = issues
-}
-
-func (r *fakeRunning) listCalls() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.calls
-}
 
 type fakeParacell struct {
 	mu          sync.Mutex
 	startErrs   map[string]error
 	finishErr   error
 	abandonErrs []error
-	dropErr     error
-	onStart     func(issue string)
+	dropErrs    map[string]error
 	started     []string
 	finished    []string
 	abandoned   []string
@@ -57,32 +29,23 @@ type fakeParacell struct {
 }
 
 func (p *fakeParacell) StartTicket(_ context.Context, ticket port.TicketRef) error {
-	issue := ticket.ID
 	p.mu.Lock()
-	p.started = append(p.started, issue)
-	err := p.startErrs[issue]
-	hook := p.onStart
-	p.onStart = nil
-	p.mu.Unlock()
-	if hook != nil {
-		hook(issue)
-	}
-	return err
+	defer p.mu.Unlock()
+	p.started = append(p.started, ticket.ID)
+	return p.startErrs[ticket.ID]
 }
 
 func (p *fakeParacell) FinishTicket(_ context.Context, ticket port.TicketRef) error {
-	issue := ticket.ID
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.finished = append(p.finished, issue)
+	p.finished = append(p.finished, ticket.ID)
 	return p.finishErr
 }
 
 func (p *fakeParacell) AbandonTicket(_ context.Context, ticket port.TicketRef) error {
-	issue := ticket.ID
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.abandoned = append(p.abandoned, issue)
+	p.abandoned = append(p.abandoned, ticket.ID)
 	if len(p.abandonErrs) == 0 {
 		return nil
 	}
@@ -92,17 +55,10 @@ func (p *fakeParacell) AbandonTicket(_ context.Context, ticket port.TicketRef) e
 }
 
 func (p *fakeParacell) DropTicket(_ context.Context, ticket port.TicketRef) error {
-	issue := ticket.ID
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.dropped = append(p.dropped, issue)
-	return p.dropErr
-}
-
-func (p *fakeParacell) abandonCalls() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return len(p.abandoned)
+	p.dropped = append(p.dropped, ticket.ID)
+	return p.dropErrs[ticket.ID]
 }
 
 type failureReport struct {
@@ -116,76 +72,79 @@ type mark struct {
 }
 
 type fakeTracker struct {
-	mu                sync.Mutex
-	ready             []port.TicketRef
-	waiting           []port.TicketRef
-	started           []port.TicketRef
-	withdrawn         []port.TicketRef
-	notPlannedTickets []port.TicketRef
-	notPlannedCards   []port.TicketRef
-	failed            map[string]bool
-	queryArgs         map[string][]string
-	marks             []mark
-	markErrs          map[mark]error
-	failures          []failureReport
-	reportErr         error
-	hasFailureErr     error
-	hasFailureCalls   int
+	mu                  sync.Mutex
+	ready               []port.TicketRef
+	queued              []port.TicketRef
+	implementing        []port.TicketRef
+	inReview            []port.TicketRef
+	withdrawn           []port.TicketRef
+	notPlannedUnstarted []port.TicketRef
+	notPlannedStarted   []port.TicketRef
+	closedAsNotPlanned  map[string]bool
+	closedCheckErr      error
+	closedChecks        int
+	queries             []string
+	marks               []mark
+	markErrs            map[mark]error
+	failures            []failureReport
+	reportErr           error
 }
 
-func (t *fakeTracker) ReadyTickets(_ context.Context, running []string) ([]port.TicketRef, error) {
-	return t.answer("ReadyTickets", running, func() []port.TicketRef { return t.ready }), nil
+func (t *fakeTracker) ReadyTickets(context.Context) ([]port.TicketRef, error) {
+	return t.answer("ReadyTickets", func() []port.TicketRef { return t.ready }), nil
 }
 
-func (t *fakeTracker) WaitingTickets(_ context.Context, running []string) ([]port.TicketRef, error) {
-	return t.answer("WaitingTickets", running, func() []port.TicketRef { return t.waiting }), nil
+func (t *fakeTracker) QueuedTickets(context.Context) ([]port.TicketRef, error) {
+	return t.answer("QueuedTickets", func() []port.TicketRef { return t.queued }), nil
 }
 
-func (t *fakeTracker) StartedTickets(_ context.Context, running []string) ([]port.TicketRef, error) {
-	return t.answer("StartedTickets", running, func() []port.TicketRef { return t.started }), nil
+func (t *fakeTracker) ImplementingTickets(context.Context) ([]port.TicketRef, error) {
+	return t.answer("ImplementingTickets", func() []port.TicketRef { return t.implementing }), nil
 }
 
-func (t *fakeTracker) WithdrawnTickets(_ context.Context, running []string) ([]port.TicketRef, error) {
-	return t.answer("WithdrawnTickets", running, func() []port.TicketRef { return t.withdrawn }), nil
+func (t *fakeTracker) InReviewTickets(context.Context) ([]port.TicketRef, error) {
+	return t.answer("InReviewTickets", func() []port.TicketRef { return t.inReview }), nil
 }
 
-func (t *fakeTracker) NotPlannedTickets(_ context.Context, running []string) ([]port.TicketRef, error) {
-	return t.answer("NotPlannedTickets", running, func() []port.TicketRef { return t.notPlannedTickets }), nil
+func (t *fakeTracker) WithdrawnTickets(context.Context) ([]port.TicketRef, error) {
+	return t.answer("WithdrawnTickets", func() []port.TicketRef { return t.withdrawn }), nil
 }
 
-func (t *fakeTracker) NotPlannedCards(_ context.Context, running []string) ([]port.TicketRef, error) {
-	return t.answer("NotPlannedCards", running, func() []port.TicketRef { return t.notPlannedCards }), nil
+func (t *fakeTracker) NotPlannedUnstartedTickets(context.Context) ([]port.TicketRef, error) {
+	return t.answer("NotPlannedUnstartedTickets", func() []port.TicketRef { return t.notPlannedUnstarted }), nil
 }
 
-func (t *fakeTracker) answer(query string, issues []string, configured func() []port.TicketRef) []port.TicketRef {
+func (t *fakeTracker) NotPlannedStartedTickets(context.Context) ([]port.TicketRef, error) {
+	return t.answer("NotPlannedStartedTickets", func() []port.TicketRef { return t.notPlannedStarted }), nil
+}
+
+func (t *fakeTracker) answer(query string, configured func() []port.TicketRef) []port.TicketRef {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.queryArgs[query] = slices.Clone(issues)
+	t.queries = append(t.queries, query)
 	return slices.Clone(configured())
 }
 
-func (t *fakeTracker) moveOnBoard(waiting []port.TicketRef, started []port.TicketRef) {
+func (t *fakeTracker) askedQueries() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.waiting = waiting
-	t.started = started
+	return slices.Clone(t.queries)
 }
 
-func (t *fakeTracker) argsOf(query string) []string {
+func (t *fakeTracker) ClosedAsNotPlanned(_ context.Context, ticket port.TicketRef) (bool, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return slices.Clone(t.queryArgs[query])
-}
-
-func (t *fakeTracker) HasFailure(_ context.Context, ticket port.TicketRef) (bool, error) {
-	issue := ticket.ID
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.hasFailureCalls++
-	if t.hasFailureErr != nil {
-		return false, t.hasFailureErr
+	t.closedChecks++
+	if t.closedCheckErr != nil {
+		return false, t.closedCheckErr
 	}
-	return t.failed[issue], nil
+	return t.closedAsNotPlanned[ticket.ID], nil
+}
+
+func (t *fakeTracker) closeAsNotPlanned(id string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.closedAsNotPlanned[id] = true
 }
 
 func (t *fakeTracker) MarkQueued(_ context.Context, ticket port.TicketRef) error {
@@ -219,21 +178,13 @@ func (t *fakeTracker) record(issue string, status string) error {
 }
 
 func (t *fakeTracker) ReportFailure(_ context.Context, ticket port.TicketRef, message string) error {
-	issue := ticket.ID
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.reportErr != nil {
 		return t.reportErr
 	}
-	t.failed[issue] = true
-	t.failures = append(t.failures, failureReport{issue: issue, message: message})
+	t.failures = append(t.failures, failureReport{issue: ticket.ID, message: message})
 	return nil
-}
-
-func (t *fakeTracker) clearFailure(issue string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	delete(t.failed, issue)
 }
 
 func (t *fakeTracker) reported() []failureReport {
@@ -254,39 +205,33 @@ func (t *fakeTracker) statuses(issue string) []string {
 	return statuses
 }
 
+func (t *fakeTracker) allMarks() []mark {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Clone(t.marks)
+}
+
 type fakeCodeReview struct {
-	mu         sync.Mutex
-	lookup     port.PullRequestLookup
-	lookupErr  error
-	states     []port.PullRequestState
-	stateErr   error
-	stateCalls int
-	stateArgs  []string
+	mu        sync.Mutex
+	lookup    port.PullRequestLookup
+	lookupErr error
+	merged    map[string]port.PullRequestLookup
+	mergedErr error
+	asked     []string
 }
 
 func (c *fakeCodeReview) FindPullRequest(context.Context, port.TicketRef) (port.PullRequestLookup, error) {
 	return c.lookup, c.lookupErr
 }
 
-func (c *fakeCodeReview) PullRequestState(_ context.Context, repository string, number int) (port.PullRequestState, error) {
+func (c *fakeCodeReview) MergedPullRequest(_ context.Context, ticket port.TicketRef) (port.PullRequestLookup, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.stateCalls++
-	c.stateArgs = append(c.stateArgs, fmt.Sprintf("%s#%d", repository, number))
-	if c.stateErr != nil {
-		return "", c.stateErr
+	c.asked = append(c.asked, ticket.ID)
+	if c.mergedErr != nil {
+		return port.PullRequestLookup{}, c.mergedErr
 	}
-	state := c.states[0]
-	if len(c.states) > 1 {
-		c.states = c.states[1:]
-	}
-	return state, nil
-}
-
-func (c *fakeCodeReview) setStates(states ...port.PullRequestState) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.states = states
+	return c.merged[ticket.ID], nil
 }
 
 type fakeAgent struct {
@@ -317,7 +262,6 @@ func (a *fakeAgent) Implement(ctx context.Context, request port.ImplementRequest
 	a.mu.Lock()
 	a.implements = append(a.implements, request)
 	hook := a.onImplement
-	a.onImplement = nil
 	a.mu.Unlock()
 	if hook != nil {
 		return hook(ctx)
@@ -335,64 +279,24 @@ func (a *fakeAgent) nextResult() error {
 	return nil
 }
 
-type fakeEvents struct {
-	mu          sync.Mutex
-	deliveries  []event.Delivery
-	deliverErrs map[string]error
-}
-
-func (e *fakeEvents) Deliver(_ context.Context, delivery event.Delivery) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if err := e.deliverErrs[delivery.WorkflowID]; err != nil {
-		return err
-	}
-	e.deliveries = append(e.deliveries, delivery)
-	return nil
-}
-
-func (e *fakeEvents) targets() []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var targets []string
-	for _, delivery := range e.deliveries {
-		targets = append(targets, delivery.WorkflowID+" "+delivery.Signal)
-	}
-	return targets
-}
-
-func (e *fakeEvents) workflowTypes() []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var types []string
-	for _, delivery := range e.deliveries {
-		types = append(types, delivery.WorkflowType)
-	}
-	return types
-}
-
 type factoryFakes struct {
-	running    *fakeRunning
 	paracell   *fakeParacell
 	tracker    *fakeTracker
 	codeReview *fakeCodeReview
 	agent      *fakeAgent
-	events     *fakeEvents
 }
 
 func newFakes() factoryFakes {
 	return factoryFakes{
-		running:    &fakeRunning{},
-		paracell:   &fakeParacell{startErrs: map[string]error{}},
-		tracker:    &fakeTracker{failed: map[string]bool{}, queryArgs: map[string][]string{}, markErrs: map[mark]error{}},
-		codeReview: &fakeCodeReview{},
+		paracell:   &fakeParacell{startErrs: map[string]error{}, dropErrs: map[string]error{}},
+		tracker:    &fakeTracker{closedAsNotPlanned: map[string]bool{}, markErrs: map[mark]error{}},
+		codeReview: &fakeCodeReview{merged: map[string]port.PullRequestLookup{}},
 		agent:      &fakeAgent{accepts: map[string]bool{}},
-		events:     &fakeEvents{deliverErrs: map[string]error{}},
 	}
 }
 
 func testSettings() factoryworkflow.Settings {
-	return factoryworkflow.Settings{MaxImplementing: 3, Model: "opus", ReviewPollInterval: 3 * time.Minute, FailurePollInterval: 5 * time.Minute}
+	return factoryworkflow.Settings{MaxImplementing: 3, Model: "opus", NotPlannedPollInterval: time.Minute}
 }
 
 func newEnvironment(t *testing.T, settings factoryworkflow.Settings, fakes factoryFakes) *testsuite.TestWorkflowEnvironment {
@@ -402,16 +306,15 @@ func newEnvironment(t *testing.T, settings factoryworkflow.Settings, fakes facto
 	flows := factoryworkflow.Workflows{Settings: settings}
 	env.RegisterWorkflowWithOptions(flows.Enqueue, workflow.RegisterOptions{Name: factoryworkflow.EnqueueWorkflowName})
 	env.RegisterWorkflowWithOptions(flows.Dispatch, workflow.RegisterOptions{Name: factoryworkflow.DispatchWorkflowName})
-	env.RegisterWorkflowWithOptions(flows.DispatchTick, workflow.RegisterOptions{Name: factoryworkflow.DispatchTickWorkflowName})
-	env.RegisterWorkflowWithOptions(flows.Ticket, workflow.RegisterOptions{Name: factoryworkflow.TicketWorkflowName})
 	env.RegisterWorkflowWithOptions(flows.Implement, workflow.RegisterOptions{Name: factoryworkflow.ImplementWorkflowName})
+	env.RegisterWorkflowWithOptions(flows.Finish, workflow.RegisterOptions{Name: factoryworkflow.FinishWorkflowName})
+	env.RegisterWorkflowWithOptions(flows.Withdraw, workflow.RegisterOptions{Name: factoryworkflow.WithdrawWorkflowName})
+	env.RegisterWorkflowWithOptions(flows.NotPlanned, workflow.RegisterOptions{Name: factoryworkflow.NotPlannedWorkflowName})
 	env.RegisterActivity(&activity.Activities{
 		Paracell:          fakes.paracell,
 		TicketTracker:     fakes.tracker,
 		CodeReview:        fakes.codeReview,
 		Agent:             fakes.agent,
-		Events:            fakes.events,
-		Running:           fakes.running,
 		HeartbeatInterval: 10 * time.Millisecond,
 	})
 	return env
@@ -425,6 +328,18 @@ func requireCompleted(t *testing.T, env *testsuite.TestWorkflowEnvironment) {
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatalf("workflow failed: %v", err)
 	}
+}
+
+func requireFailed(t *testing.T, env *testsuite.TestWorkflowEnvironment) error {
+	t.Helper()
+	if !env.IsWorkflowCompleted() {
+		t.Fatal("workflow did not complete")
+	}
+	err := env.GetWorkflowError()
+	if err == nil {
+		t.Fatal("workflow succeeded, want an error")
+	}
+	return err
 }
 
 const testRepository = "o/app"
@@ -445,26 +360,4 @@ func refs(ids ...string) []port.TicketRef {
 		tickets = append(tickets, ref(id))
 	}
 	return tickets
-}
-
-func (e *fakeEvents) tickets() []port.TicketRef {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var tickets []port.TicketRef
-	for _, delivery := range e.deliveries {
-		tickets = append(tickets, delivery.Event.Ticket)
-	}
-	return tickets
-}
-
-func (e *fakeEvents) memoIssues() []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var issues []string
-	for _, delivery := range e.deliveries {
-		if issue, ok := delivery.Memo[factoryworkflow.TicketMemoIssue]; ok {
-			issues = append(issues, issue)
-		}
-	}
-	return issues
 }

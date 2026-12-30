@@ -2,12 +2,9 @@ package activity
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
-	"github.com/hgsg11/paracell-factory/internal/workflow/event"
-	"github.com/hgsg11/paracell-factory/internal/workflow/execution"
 	"go.temporal.io/sdk/activity"
 )
 
@@ -16,8 +13,6 @@ type Activities struct {
 	TicketTracker     port.TicketTrackerPort
 	CodeReview        port.CodeReviewPort
 	Agent             port.AgentPort
-	Events            event.Port
-	Running           execution.RunningTicketsPort
 	HeartbeatInterval time.Duration
 }
 
@@ -37,36 +32,36 @@ func (a *Activities) DropTicket(ctx context.Context, ticket port.TicketRef) erro
 	return a.Paracell.DropTicket(ctx, ticket)
 }
 
-func (a *Activities) RunningTickets(ctx context.Context) ([]string, error) {
-	return a.Running.RunningTickets(ctx)
+func (a *Activities) ReadyTickets(ctx context.Context) ([]port.TicketRef, error) {
+	return a.TicketTracker.ReadyTickets(ctx)
 }
 
-func (a *Activities) ReadyTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
-	return a.TicketTracker.ReadyTickets(ctx, running)
+func (a *Activities) QueuedTickets(ctx context.Context) ([]port.TicketRef, error) {
+	return a.TicketTracker.QueuedTickets(ctx)
 }
 
-func (a *Activities) WaitingTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
-	return a.TicketTracker.WaitingTickets(ctx, running)
+func (a *Activities) ImplementingTickets(ctx context.Context) ([]port.TicketRef, error) {
+	return a.TicketTracker.ImplementingTickets(ctx)
 }
 
-func (a *Activities) StartedTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
-	return a.TicketTracker.StartedTickets(ctx, running)
+func (a *Activities) InReviewTickets(ctx context.Context) ([]port.TicketRef, error) {
+	return a.TicketTracker.InReviewTickets(ctx)
 }
 
-func (a *Activities) WithdrawnTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
-	return a.TicketTracker.WithdrawnTickets(ctx, running)
+func (a *Activities) WithdrawnTickets(ctx context.Context) ([]port.TicketRef, error) {
+	return a.TicketTracker.WithdrawnTickets(ctx)
 }
 
-func (a *Activities) NotPlannedTickets(ctx context.Context, running []string) ([]port.TicketRef, error) {
-	return a.TicketTracker.NotPlannedTickets(ctx, running)
+func (a *Activities) NotPlannedUnstartedTickets(ctx context.Context) ([]port.TicketRef, error) {
+	return a.TicketTracker.NotPlannedUnstartedTickets(ctx)
 }
 
-func (a *Activities) NotPlannedCards(ctx context.Context, running []string) ([]port.TicketRef, error) {
-	return a.TicketTracker.NotPlannedCards(ctx, running)
+func (a *Activities) NotPlannedStartedTickets(ctx context.Context) ([]port.TicketRef, error) {
+	return a.TicketTracker.NotPlannedStartedTickets(ctx)
 }
 
-func (a *Activities) HasFailure(ctx context.Context, ticket port.TicketRef) (bool, error) {
-	return a.TicketTracker.HasFailure(ctx, ticket)
+func (a *Activities) ClosedAsNotPlanned(ctx context.Context, ticket port.TicketRef) (bool, error) {
+	return a.TicketTracker.ClosedAsNotPlanned(ctx, ticket)
 }
 
 func (a *Activities) MarkQueued(ctx context.Context, ticket port.TicketRef) error {
@@ -97,8 +92,8 @@ func (a *Activities) FindPullRequest(ctx context.Context, ticket port.TicketRef)
 	return a.CodeReview.FindPullRequest(ctx, ticket)
 }
 
-func (a *Activities) PullRequestState(ctx context.Context, repository string, number int) (port.PullRequestState, error) {
-	return a.CodeReview.PullRequestState(ctx, repository, number)
+func (a *Activities) MergedPullRequest(ctx context.Context, ticket port.TicketRef) (port.PullRequestLookup, error) {
+	return a.CodeReview.MergedPullRequest(ctx, ticket)
 }
 
 func (a *Activities) QueueTicket(ctx context.Context, request port.QueueRequest) (port.QueueReport, error) {
@@ -113,15 +108,6 @@ func (a *Activities) Implement(ctx context.Context, request port.ImplementReques
 		return struct{}{}, a.Agent.Implement(ctx, request)
 	})
 	return err
-}
-
-func (a *Activities) Publish(ctx context.Context, deliveries []event.Delivery) error {
-	for _, delivery := range deliveries {
-		if err := a.Events.Deliver(ctx, delivery); err != nil {
-			return fmt.Errorf("deliver %s to %s: %w", delivery.Event.Name, delivery.WorkflowID, err)
-		}
-	}
-	return nil
 }
 
 type agentOutcome[T any] struct {

@@ -103,48 +103,40 @@ func TestFindPullRequest_AC1_不正なJSONやURLはエラーにする(t *testing
 	}
 }
 
-func TestPullRequestState_AC1_PRのリポジトリと番号でgh_pr_viewを呼び状態だけを読んで返す(t *testing.T) {
-	runner := &fakeRunner{outputs: []string{`{"state":"OPEN"}`}}
-	adapter := Adapter{Runner: runner}
+func TestMergedPullRequest_AC1_issueのリポジトリのmergedなPRからブランチ名がチケットIDで終わる最初の1つを返す(t *testing.T) {
+	runner := &fakeRunner{outputs: []string{`[
+		{"number":41,"url":"https://github.com/o/app/pull/41","headRefName":"feat/17"},
+		{"number":42,"url":"https://github.com/o/app/pull/42","headRefName":"update/7"},
+		{"number":45,"url":"https://github.com/o/app/pull/45","headRefName":"update/7"}
+	]`}}
 
-	state, err := adapter.PullRequestState(context.Background(), "o/web", 9)
+	lookup, err := Adapter{Runner: runner}.MergedPullRequest(context.Background(), ticket7)
 
-	if err != nil || state != port.PullRequestOpen {
-		t.Fatalf("PullRequestState = %q, %v; want OPEN", state, err)
+	if err != nil || lookup != (port.PullRequestLookup{Found: true, Repository: "o/app", Number: 42}) {
+		t.Fatalf("MergedPullRequest = %+v, %v; want o/app#42", lookup, err)
 	}
-	want := []string{"pr", "view", "9", "--repo", "o/web", "--json", "state"}
-	if runner.commands[0].Name != "gh" || !slices.Equal(runner.commands[0].Args, want) {
-		t.Fatalf("command = %+v, want gh %v", runner.commands[0], want)
+	want := []string{"pr", "list", "--repo", "o/app", "--state", "merged", "--limit", "1000", "--json", "number,url,headRefName"}
+	if len(runner.commands) != 1 || runner.commands[0].Name != "gh" || !slices.Equal(runner.commands[0].Args, want) {
+		t.Fatalf("commands = %+v, want gh %v", runner.commands, want)
 	}
 }
 
-func TestPullRequestState_AC1_ghの失敗をPR付きで返す(t *testing.T) {
+func TestMergedPullRequest_AC1_チケットのmergedなPRがなければ見つからないと返す(t *testing.T) {
+	runner := &fakeRunner{outputs: []string{`[{"number":41,"url":"https://github.com/o/app/pull/41","headRefName":"feat/17"}]`}}
+
+	lookup, err := Adapter{Runner: runner}.MergedPullRequest(context.Background(), ticket7)
+
+	if err != nil || lookup.Found {
+		t.Fatalf("MergedPullRequest = %+v, %v; want not found", lookup, err)
+	}
+}
+
+func TestMergedPullRequest_AC1_ghの失敗と不正なJSONはエラーにする(t *testing.T) {
 	failure := errors.New("gh: not logged in")
-	adapter := Adapter{Runner: &fakeRunner{err: failure}}
-
-	_, err := adapter.PullRequestState(context.Background(), "o/r", 9)
-
-	if !errors.Is(err, failure) || !strings.Contains(err.Error(), "o/r#9") {
-		t.Fatalf("error = %v, want the gh error with PR o/r#9", err)
+	if _, err := (Adapter{Runner: &fakeRunner{err: failure}}).MergedPullRequest(context.Background(), ticket7); !errors.Is(err, failure) || !strings.Contains(err.Error(), "o/app#70") {
+		t.Fatalf("error = %v, want the gh error with issue o/app#70", err)
 	}
-}
-
-func TestPullRequestState_AC1_不正なJSONはエラーにする(t *testing.T) {
-	adapter := Adapter{Runner: &fakeRunner{outputs: []string{"not json"}}}
-
-	_, err := adapter.PullRequestState(context.Background(), "o/r", 9)
-
-	if err == nil {
-		t.Fatal("PullRequestState accepted invalid JSON")
-	}
-}
-
-func TestPullRequestState_AC2_未知の状態はPR付きのエラーにする(t *testing.T) {
-	adapter := Adapter{Runner: &fakeRunner{outputs: []string{`{"state":"DRAFT"}`}}}
-
-	_, err := adapter.PullRequestState(context.Background(), "o/r", 9)
-
-	if err == nil || !strings.Contains(err.Error(), "DRAFT") || !strings.Contains(err.Error(), "o/r#9") {
-		t.Fatalf("error = %v, want the unknown state of PR o/r#9", err)
+	if _, err := (Adapter{Runner: &fakeRunner{outputs: []string{"not json"}}}).MergedPullRequest(context.Background(), ticket7); err == nil {
+		t.Fatal("MergedPullRequest accepted invalid JSON")
 	}
 }

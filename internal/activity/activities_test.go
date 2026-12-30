@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
-	"github.com/hgsg11/paracell-factory/internal/workflow/event"
 	sdkactivity "go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/testsuite"
@@ -126,36 +125,5 @@ func TestActivities_AC1_Implementはactivityの試行回数をagentに渡す(t *
 	}
 	if len(agent.implements) != 1 || agent.implements[0].Attempt != 1 {
 		t.Fatalf("implements = %+v, want one request with attempt 1", agent.implements)
-	}
-}
-
-type failingEvents struct {
-	err       error
-	delivered []string
-}
-
-func (e *failingEvents) Deliver(_ context.Context, delivery event.Delivery) error {
-	e.delivered = append(e.delivered, delivery.WorkflowID)
-	return e.err
-}
-
-func TestActivities_AC3_Publishは配信に失敗したらそこで止めてエラーを返す(t *testing.T) {
-	var suite testsuite.WorkflowTestSuite
-	env := suite.NewTestActivityEnvironment()
-	events := &failingEvents{err: errors.New("temporal unavailable")}
-	activities := &Activities{Events: events}
-	env.RegisterActivity(activities)
-	deliveries := []event.Delivery{
-		{WorkflowID: "ticket-1", Event: event.Event{Name: "ticket.started", Ticket: testTicket}},
-		{WorkflowID: "dispatch", Event: event.Event{Name: "ticket.started", Ticket: testTicket}},
-	}
-
-	_, err := env.ExecuteActivity(activities.Publish, deliveries)
-
-	if err == nil || !strings.Contains(err.Error(), "temporal unavailable") || !strings.Contains(err.Error(), "ticket-1") {
-		t.Fatalf("Publish error = %v, want the delivery error for ticket-1", err)
-	}
-	if len(events.delivered) != 1 {
-		t.Fatalf("delivered to %v, want only ticket-1", events.delivered)
 	}
 }

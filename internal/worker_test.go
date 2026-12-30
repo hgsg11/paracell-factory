@@ -24,7 +24,7 @@ func (s *stubSchedules) Create(_ context.Context, options client.ScheduleOptions
 	return nil, s.err
 }
 
-func TestScheduleOptions_AC3_enqueueは5分ごとdispatchは1時間ごとに前の回が動いていれば飛ばす(t *testing.T) {
+func TestScheduleOptions_AC3_各ワークフローを決まった間隔で前の回が動いていれば飛ばして起動する(t *testing.T) {
 	got := scheduleOptions("q")
 
 	want := []struct {
@@ -34,7 +34,10 @@ func TestScheduleOptions_AC3_enqueueは5分ごとdispatchは1時間ごとに前�
 		workflow   string
 	}{
 		{EnqueueScheduleID, 5 * time.Minute, factoryworkflow.EnqueueWorkflowID, factoryworkflow.EnqueueWorkflowName},
-		{DispatchScheduleID, time.Hour, factoryworkflow.DispatchTickWorkflowID, factoryworkflow.DispatchTickWorkflowName},
+		{DispatchScheduleID, 30 * time.Second, factoryworkflow.DispatchWorkflowID, factoryworkflow.DispatchWorkflowName},
+		{FinishScheduleID, time.Minute, factoryworkflow.FinishWorkflowID, factoryworkflow.FinishWorkflowName},
+		{WithdrawScheduleID, time.Minute, factoryworkflow.WithdrawWorkflowID, factoryworkflow.WithdrawWorkflowName},
+		{NotPlannedScheduleID, time.Minute, factoryworkflow.NotPlannedWorkflowID, factoryworkflow.NotPlannedWorkflowName},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("schedules = %+v", got)
@@ -54,8 +57,9 @@ func TestEnsureSchedules_AC3_既にあるScheduleは成功として扱う(t *tes
 
 	err := ensureSchedules(context.Background(), schedules, "q")
 
-	if err != nil || !slices.Equal(schedules.created, []string{EnqueueScheduleID, DispatchScheduleID}) {
-		t.Fatalf("err = %v, created = %v; want both schedules tried without an error", err, schedules.created)
+	want := []string{EnqueueScheduleID, DispatchScheduleID, FinishScheduleID, WithdrawScheduleID, NotPlannedScheduleID}
+	if err != nil || !slices.Equal(schedules.created, want) {
+		t.Fatalf("err = %v, created = %v; want every schedule tried without an error", err, schedules.created)
 	}
 }
 

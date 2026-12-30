@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hgsg11/paracell-factory/internal/adapter/githubproject"
 )
@@ -71,7 +70,7 @@ implement:
 	if want := newColumns(t, "Planning", "Ready", "Queued", "Implementing", "In review", "Shipped", "Won't do"); cfg.Tickets.Columns != want {
 		t.Fatalf("columns = %+v, want %+v", cfg.Tickets.Columns, want)
 	}
-	if cfg.Dispatch.MaxImplementing != 5 || cfg.Implement.Model != "opus" || cfg.Implement.ReviewPollInterval != 90*time.Second {
+	if cfg.Dispatch.MaxImplementing != 5 || cfg.Implement.Model != "opus" {
 		t.Fatalf("dispatch = %+v, implement = %+v", cfg.Dispatch, cfg.Implement)
 	}
 	permissions := cfg.Implement.Permissions
@@ -94,8 +93,8 @@ func TestLoad_AC6_省略した項目は既定値になる(t *testing.T) {
 	if want := newColumns(t, "計画中", "実装待ち", "キュー済み", "実装中", "PRレビュー中", "Done", "実装対象外"); cfg.Tickets.Columns != want {
 		t.Fatalf("columns = %+v, want %+v", cfg.Tickets.Columns, want)
 	}
-	if cfg.Dispatch.MaxImplementing != 3 || cfg.Implement.ReviewPollInterval != 3*time.Minute {
-		t.Fatalf("defaults = %+v, %+v; want maxImplementing 3 and reviewPollInterval 3m", cfg.Dispatch, cfg.Implement)
+	if cfg.Dispatch.MaxImplementing != 3 {
+		t.Fatalf("defaults = %+v; want maxImplementing 3", cfg.Dispatch)
 	}
 	if cfg.Implement.Model != "" {
 		t.Fatalf("model = %q, want empty", cfg.Implement.Model)
@@ -130,9 +129,6 @@ func TestLoad_AC6_不正な設定を拒否する(t *testing.T) {
 		"failedLabelは持たない":  {minimalTickets + "  failedLabel: factory-failed\n", "failedLabel"},
 		"maxImplementingが0": {minimalTickets + "dispatch:\n  maxImplementing: 0\n", "dispatch.maxImplementing"},
 		"maxImplementingが負": {minimalTickets + "dispatch:\n  maxImplementing: -1\n", "dispatch.maxImplementing"},
-		"pollIntervalが読めない": {minimalTickets + "implement:\n  reviewPollInterval: soon\n", "implement.reviewPollInterval"},
-		"pollIntervalが0":    {minimalTickets + "implement:\n  reviewPollInterval: 0s\n", "implement.reviewPollInterval"},
-		"pollIntervalが負":    {minimalTickets + "implement:\n  reviewPollInterval: -1m\n", "implement.reviewPollInterval"},
 		"templateは持たない":     {minimalTickets + "template: self\n", "template"},
 		"permissionModeが不明": {minimalTickets + "implement:\n  permissionMode: yolo\n", `implement.permissionMode must be one of acceptEdits, auto, bypassPermissions, manual, dontAsk, plan, got "yolo"`},
 		"allowedToolsに空":    {minimalTickets + "implement:\n  allowedTools: [Edit, \"\"]\n", "implement.allowedTools[1] is empty"},
@@ -167,6 +163,18 @@ func TestLoad_AC6_tickets_repositoryを書いた古い設定も読み込み値�
 
 		if err != nil || cfg.Tickets.Project != (Project{Owner: "hgsg11", Number: 1}) {
 			t.Fatalf("Load with repository %s = %+v, %v; want the project and no error", repository, cfg.Tickets, err)
+		}
+	}
+}
+
+func TestLoad_AC6_implement_reviewPollIntervalを書いた古い設定も読み込み値は使わない(t *testing.T) {
+	for _, interval := range []string{"90s", "soon"} {
+		path := writeConfig(t, minimalTickets+"implement:\n  model: opus\n  reviewPollInterval: "+interval+"\n")
+
+		cfg, err := Load(path)
+
+		if err != nil || cfg.Implement.Model != "opus" {
+			t.Fatalf("Load with reviewPollInterval %s = %+v, %v; want the model and no error", interval, cfg.Implement, err)
 		}
 	}
 }
