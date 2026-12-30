@@ -194,6 +194,78 @@ func newTickets(raw file) (Tickets, error) {
 	}, nil
 }
 
+type newFile struct {
+	Tickets struct {
+		Provider string `yaml:"provider"`
+		Project  struct {
+			Owner  string `yaml:"owner"`
+			Number int    `yaml:"number"`
+		} `yaml:"project"`
+		Status struct {
+			Field        string `yaml:"field"`
+			Planning     string `yaml:"planning"`
+			Ready        string `yaml:"ready"`
+			Queued       string `yaml:"queued"`
+			Implementing string `yaml:"implementing"`
+			InReview     string `yaml:"inReview"`
+			Done         string `yaml:"done"`
+			NotPlanned   string `yaml:"notPlanned"`
+		} `yaml:"status"`
+		FailureLabel string `yaml:"failureLabel"`
+	} `yaml:"tickets"`
+	Dispatch struct {
+		MaxImplementing int `yaml:"maxImplementing"`
+	} `yaml:"dispatch"`
+}
+
+func WriteNew(path string, project Project) error {
+	var content newFile
+	content.Tickets.Provider = ProviderGitHub
+	content.Tickets.Project.Owner = project.Owner
+	content.Tickets.Project.Number = project.Number
+	content.Tickets.Status.Field = DefaultStatusField
+	content.Tickets.Status.Planning = DefaultPlanningColumn
+	content.Tickets.Status.Ready = DefaultReadyColumn
+	content.Tickets.Status.Queued = DefaultQueuedColumn
+	content.Tickets.Status.Implementing = DefaultImplementingColumn
+	content.Tickets.Status.InReview = DefaultInReviewColumn
+	content.Tickets.Status.Done = DefaultDoneColumn
+	content.Tickets.Status.NotPlanned = DefaultNotPlannedColumn
+	content.Tickets.FailureLabel = DefaultFailureLabel
+	content.Dispatch.MaxImplementing = DefaultMaxImplementing
+	if _, err := newConfig(rawOf(content)); err != nil {
+		return fmt.Errorf("factory config %s: %w", path, err)
+	}
+	encoded, err := yaml.Marshal(content)
+	if err != nil {
+		return fmt.Errorf("encode factory config %s: %w", path, err)
+	}
+	written, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return fmt.Errorf("create factory config: %w", err)
+	}
+	if _, err := written.Write(encoded); err != nil {
+		written.Close()
+		return fmt.Errorf("write factory config %s: %w", path, err)
+	}
+	if err := written.Close(); err != nil {
+		return fmt.Errorf("write factory config %s: %w", path, err)
+	}
+	return nil
+}
+
+func rawOf(content newFile) file {
+	var raw file
+	raw.Tickets.Provider = content.Tickets.Provider
+	raw.Tickets.Project.Owner = content.Tickets.Project.Owner
+	raw.Tickets.Project.Number = content.Tickets.Project.Number
+	raw.Tickets.Status = content.Tickets.Status
+	raw.Tickets.FailureLabel = content.Tickets.FailureLabel
+	maxImplementing := content.Dispatch.MaxImplementing
+	raw.Dispatch.MaxImplementing = &maxImplementing
+	return raw
+}
+
 func withDefault(value string, fallback string) string {
 	if trimmed := strings.TrimSpace(value); trimmed != "" {
 		return trimmed

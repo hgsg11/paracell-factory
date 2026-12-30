@@ -87,6 +87,49 @@ go install github.com/hgsg11/paracell-factory/cmd/paracell-factory@latest
 
 `paracell`、`gh`、`claude`、`temporal` は別に入れて PATH に置きます。`paracell-factory` は `paracell` を PATH から探します。
 
+## すぐ使い始める（`paracell-factory init`）
+
+フォークせずに使うなら、`paracell-factory init` でボード、ラベル、設定ファイルをそろえます。
+
+### テンプレートのプロジェクト
+
+`hgsg11` に公開のテンプレート用プロジェクト [hgsg11 の project 3](https://github.com/users/hgsg11/projects/3) を置いています。中身は次のとおりです。
+
+- Status の項目と列: 計画中、実装待ち、キュー済み、実装中、PRレビュー中、Done、実装対象外
+- ボードのビューと、組み込みのワークフロー
+
+GitHub Projects の「テンプレートとして登録する」機能は organization 向けですが、公開プロジェクトは `gh project copy` で個人のアカウントにも複製できます。複製されるのは項目（Status の列を含む）、ビュー、組み込みのワークフローです。issue は複製しません。
+
+### `init` を実行する
+
+`gh` にログインし、トークンに `project` の権限を足しておきます（`gh auth refresh -s project`）。パラセルのワークスペース（`paracell.yaml` のあるディレクトリ）で次を実行します。
+
+```sh
+paracell-factory init --repo <owner>/<name> [--owner <login>] [--title <title>] [--template <owner>/<番号>]
+```
+
+| フラグ | 意味 | 既定値 |
+| --- | --- | --- |
+| `--repo` | ボードにつなぐリポジトリ。必須 | なし |
+| `--owner` | プロジェクトを複製する先のアカウント | `--repo` の owner |
+| `--title` | 複製したプロジェクトの名前 | `<リポジトリ名> factory` |
+| `--template` | 複製元のテンプレートのプロジェクト | `hgsg11/3` |
+
+`init` は次を順に行います。
+
+1. `paracell.yaml` がなければ、ワークスペースで実行するよう求めるエラーで止まります。`paracell-factory.yaml` がすでにあれば、上書きせずにエラーで止まります。どちらのときも何も作りません。
+2. テンプレートのプロジェクトを複製する（`gh project copy <番号> --source-owner <テンプレートの owner> --target-owner <owner> --title <title>`）。
+3. 複製したプロジェクトを `--repo` につなぐ（`gh project link`）。`gh project link` はプロジェクトと同じ owner のリポジトリにしかつなげないので、`--owner` を変えるときは注意します。
+4. 失敗ラベル `要対応` を `--repo` に作る。すでにあれば何もしません。
+5. `paracell-factory.yaml` を書く。プロジェクトの owner と番号のほかは既定値（Status の項目名、列名、`要対応`、`maxImplementing: 3`）です。
+6. 作ったプロジェクトの URL と、次にすることを表示する。
+
+途中で失敗したら、それまでに作ったもの（複製したプロジェクト、リンク、ラベル）を表示して止まります。作ったものは消しません。直してからやり直すときは、表示されたものを手で消すか、残したまま `paracell-factory.yaml` を手で書きます。
+
+`init` のあとは、`paracell-factory.yaml` の `implement.permissionMode`、`allowedTools`、`disallowedTools` を足し（[起動する](#起動する) の 2）、worker を起動します（[起動する](#起動する) の 3）。
+
+列名を変えたいときは、複製したプロジェクトの Status の列と `paracell-factory.yaml` の `tickets.status` を同じ名前に直します。フォークは要りません。
+
 ## 起動する
 
 1. Temporal サーバーを起動する。
@@ -95,7 +138,7 @@ go install github.com/hgsg11/paracell-factory/cmd/paracell-factory@latest
    temporal server start-dev
    ```
 
-2. `paracell.yaml` の隣に `paracell-factory.yaml` を置く。paracell はこのファイルを読みません。
+2. `paracell.yaml` の隣に `paracell-factory.yaml` を置く。paracell はこのファイルを読みません。`paracell-factory init` で書いたなら、権限の設定（`implement`）を足します。
 
    ```yaml
    tickets:
