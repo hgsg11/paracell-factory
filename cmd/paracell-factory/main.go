@@ -18,18 +18,22 @@ import (
 	"github.com/hgsg11/paracell-factory/internal/adapter/eventlog"
 	"github.com/hgsg11/paracell-factory/internal/adapter/githubpr"
 	"github.com/hgsg11/paracell-factory/internal/adapter/githubproject"
+	"github.com/hgsg11/paracell-factory/internal/adapter/githubsetup"
 	"github.com/hgsg11/paracell-factory/internal/adapter/paracellcli"
 	factoryconfig "github.com/hgsg11/paracell-factory/internal/config"
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
+	"github.com/hgsg11/paracell-factory/internal/setup"
 	"github.com/hgsg11/paracell-factory/internal/workflow"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/log"
 )
 
 const (
-	usage            = "usage: paracell-factory [--address <host:port>] [--namespace <namespace>] [--task-queue <task-queue>]\n       paracell-factory log <ticket-id>"
+	usage            = "usage: paracell-factory [--address <host:port>] [--namespace <namespace>] [--task-queue <task-queue>]\n       paracell-factory init --repo <owner/name> [--owner <login>] [--title <title>] [--template <owner>/<number>]\n       paracell-factory log <ticket-id>"
 	logUsage         = "usage: paracell-factory log <ticket-id>"
+	initUsage        = "usage: paracell-factory init --repo <owner/name> [--owner <login>] [--title <title>] [--template <owner>/<number>]"
 	logCommand       = "log"
+	initCommand      = "init"
 	defaultAddress   = "localhost:7233"
 	defaultNamespace = "default"
 	defaultTaskQueue = "paracell-factory"
@@ -148,9 +152,58 @@ func runLog(stdout io.Writer, args []string, root string) error {
 	return nil
 }
 
+func parseInit(args []string, root string) (setup.Request, error) {
+	if len(args)%2 != 0 {
+		return setup.Request{}, errors.New(initUsage)
+	}
+	values := map[string]string{}
+	for i := 0; i < len(args); i += 2 {
+		option, value := args[i], args[i+1]
+		if _, seen := values[option]; seen || value == "" {
+			return setup.Request{}, errors.New(initUsage)
+		}
+		switch option {
+		case "--repo", "--owner", "--title", "--template":
+			values[option] = value
+		default:
+			return setup.Request{}, errors.New(initUsage)
+		}
+	}
+	if values["--repo"] == "" {
+		return setup.Request{}, errors.New(initUsage)
+	}
+	template := setup.DefaultTemplate()
+	if value, given := values["--template"]; given {
+		parsed, err := setup.ParseTemplate(value)
+		if err != nil {
+			return setup.Request{}, err
+		}
+		template = parsed
+	}
+	return setup.NewRequest(root, values["--repo"], values["--owner"], values["--title"], template)
+}
+
+func runInit(ctx context.Context, stdout io.Writer, board setup.Board, args []string, root string) error {
+	request, err := parseInit(args, root)
+	if err != nil {
+		return err
+	}
+	result, err := setup.InitWorkspaceUseCase{Board: board}.Execute(ctx, request)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "project: %s\nconfig: %s\n\nnext:\n", result.ProjectURL, result.ConfigPath)
+	fmt.Fprintln(stdout, "  1. set implement.permissionMode, allowedTools, and disallowedTools in paracell-factory.yaml so that the implementation agent can work")
+	fmt.Fprintln(stdout, "  2. start Temporal and run paracell-factory in this workspace")
+	return nil
+}
+
 func run(ctx context.Context, args []string, root string) error {
 	if len(args) > 0 && args[0] == logCommand {
 		return runLog(os.Stdout, args[1:], root)
+	}
+	if len(args) > 0 && args[0] == initCommand {
+		return runInit(ctx, os.Stdout, githubsetup.Adapter{Runner: command.ExecRunner{}}, args[1:], root)
 	}
 	flags, err := parseConnection(args)
 	if err != nil {

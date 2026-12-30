@@ -155,6 +155,63 @@ func TestLoad_AC6_ファイルがなければエラーにする(t *testing.T) {
 	}
 }
 
+func TestWriteNew_AC3_書いた設定をLoadで読むとプロジェクトと既定値になる(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+
+	if err := WriteNew(path, Project{Owner: "alice", Number: 7}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tickets.Project != (Project{Owner: "alice", Number: 7}) || cfg.Tickets.StatusField != "Status" || cfg.Tickets.FailureLabel != "要対応" {
+		t.Fatalf("tickets = %+v", cfg.Tickets)
+	}
+	if want := newColumns(t, "計画中", "実装待ち", "キュー済み", "実装中", "PRレビュー中", "Done", "実装対象外"); cfg.Tickets.Columns != want {
+		t.Fatalf("columns = %+v, want %+v", cfg.Tickets.Columns, want)
+	}
+	if cfg.Dispatch.MaxImplementing != 3 {
+		t.Fatalf("dispatch = %+v, want maxImplementing 3", cfg.Dispatch)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unused := range []string{"repository", "reviewPollInterval"} {
+		if strings.Contains(string(content), unused) {
+			t.Errorf("written config contains the unused key %s:\n%s", unused, content)
+		}
+	}
+}
+
+func TestWriteNew_AC4_ファイルがすでにあれば上書きせずエラーにする(t *testing.T) {
+	path := writeConfig(t, minimalTickets)
+
+	err := WriteNew(path, Project{Owner: "alice", Number: 7})
+
+	if err == nil || !strings.Contains(err.Error(), "create factory config") {
+		t.Fatalf("WriteNew error = %v, want a create error", err)
+	}
+	if content, _ := os.ReadFile(path); string(content) != minimalTickets {
+		t.Fatalf("config was overwritten:\n%s", content)
+	}
+}
+
+func TestWriteNew_AC3_不正なプロジェクトなら何も書かずエラーにする(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+
+	err := WriteNew(path, Project{Owner: "alice", Number: 0})
+
+	if err == nil || !strings.Contains(err.Error(), "tickets.project.number") {
+		t.Fatalf("WriteNew error = %v, want the project number error", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("config exists (stat error: %v)", err)
+	}
+}
+
 func TestLoad_AC6_tickets_repositoryを書いた古い設定も読み込み値は使わない(t *testing.T) {
 	for _, repository := range []string{"hgsg11/paracell", "\"  \""} {
 		path := writeConfig(t, "tickets:\n  provider: github\n  repository: "+repository+"\n  project:\n    owner: hgsg11\n    number: 1\n")

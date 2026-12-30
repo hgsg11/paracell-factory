@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/hgsg11/paracell-factory/internal/adapter/claude"
 	"github.com/hgsg11/paracell-factory/internal/adapter/eventlog"
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
+	"github.com/hgsg11/paracell-factory/internal/setup"
 	"go.temporal.io/sdk/log"
 )
 
@@ -246,6 +248,108 @@ func TestRun_AC6_logはチケットIDがひとつでなければusageのエラ�
 	}
 	if err := run(context.Background(), []string{"log", "7009"}, root); err == nil || !strings.Contains(err.Error(), "no logs of ticket 7009") {
 		t.Fatalf("run(log 7009) = %v, want no logs", err)
+	}
+}
+
+type fakeBoard struct {
+	calls []string
+}
+
+func (b *fakeBoard) CopyProject(_ context.Context, template setup.Template, owner string, title string) (setup.Project, error) {
+	b.calls = append(b.calls, "copy "+template.Owner+" "+owner+" "+title)
+	return setup.Project{Owner: owner, Number: 5, URL: "https://github.com/users/" + owner + "/projects/5"}, nil
+}
+
+func (b *fakeBoard) LinkProject(_ context.Context, project setup.Project, repository string) error {
+	b.calls = append(b.calls, "link "+repository)
+	return nil
+}
+
+func (b *fakeBoard) CreateLabelIfMissing(_ context.Context, repository string, label string) (bool, error) {
+	b.calls = append(b.calls, "label "+label)
+	return true, nil
+}
+
+func TestParseInit_AC2_フラグを読みテンプレートを変えられる(t *testing.T) {
+	request, err := parseInit([]string{"--repo", "alice/app", "--owner", "bob", "--title", "Board", "--template", "carol/4"}, "/w")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request != (setup.Request{Root: "/w", Repository: "alice/app", Owner: "bob", Title: "Board", Template: setup.Template{Owner: "carol", Number: 4}}) {
+		t.Fatalf("request = %+v", request)
+	}
+	defaults, err := parseInit([]string{"--repo", "alice/app"}, "/w")
+	if err != nil || defaults.Template != setup.DefaultTemplate() || defaults.Owner != "alice" || defaults.Title != "app factory" {
+		t.Fatalf("request = %+v, %v", defaults, err)
+	}
+}
+
+func TestParseInit_AC4_repoがないか不正なフラグならusageのエラーにする(t *testing.T) {
+	for _, args := range [][]string{nil, {"--owner", "bob"}, {"--repo"}, {"--repo", "a/b", "--repo", "a/c"}, {"--repo", "a/b", "--port", "1"}, {"--repo", ""}} {
+		if _, err := parseInit(args, "/w"); err == nil || !strings.Contains(err.Error(), "usage: paracell-factory init --repo <owner/name>") {
+			t.Errorf("parseInit(%q) error = %v", args, err)
+		}
+	}
+	if _, err := parseInit([]string{"--repo", "a/b", "--template", "x"}, "/w"); err == nil || !strings.Contains(err.Error(), "template must be <owner>/<number>") {
+		t.Fatalf("error = %v, want the template error", err)
+	}
+}
+
+func TestRunInit_AC2_ボードとラベルと設定ファイルを作りURLと次にすることを出す(t *testing.T) {
+	root := t.TempDir()
+	writeWorkspaceFiles(t, root, "paracell.yaml")
+	board := &fakeBoard{}
+	var stdout bytes.Buffer
+
+	if err := runInit(t.Context(), &stdout, board, []string{"--repo", "alice/app"}, root); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := []string{"copy hgsg11 alice app factory", "link alice/app", "label 要対応"}; strings.Join(board.calls, "|") != strings.Join(want, "|") {
+		t.Fatalf("calls = %q, want %q", board.calls, want)
+	}
+	for _, part := range []string{"https://github.com/users/alice/projects/5", filepath.Join(root, "paracell-factory.yaml"), "run paracell-factory"} {
+		if !strings.Contains(stdout.String(), part) {
+			t.Errorf("output does not contain %q:\n%s", part, stdout.String())
+		}
+	}
+}
+
+func TestRun_AC4_initはparacell_yamlのないディレクトリでは何も作らず止まる(t *testing.T) {
+	root := t.TempDir()
+
+	err := run(t.Context(), []string{"init", "--repo", "alice/app"}, root)
+
+	if err == nil || !strings.Contains(err.Error(), "run paracell-factory init in a paracell workspace") {
+		t.Fatalf("error = %v, want the workspace error", err)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Fatalf("root holds %v, want nothing", entries)
+	}
+}
+
+func TestReadme_AC6_テンプレートのプロジェクトとinitの使い方を書いている(t *testing.T) {
+	content, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	initSection := section(string(content), "## すぐ使い始める（`paracell-factory init`）\n")
+
+	for _, fragment := range []string{
+		"https://github.com/users/hgsg11/projects/" + strconv.Itoa(setup.DefaultTemplateNumber),
+		"gh project copy",
+		"paracell-factory init --repo <owner>/<name>",
+		"--owner",
+		"--title",
+		"--template <owner>/<番号>",
+		"要対応",
+		"消しません",
+		"gh auth refresh -s project",
+	} {
+		if !strings.Contains(initSection, fragment) {
+			t.Errorf("the init section does not contain %q", fragment)
+		}
 	}
 }
 
