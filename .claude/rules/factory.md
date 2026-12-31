@@ -21,9 +21,10 @@ apply here too, with the exceptions below.
     `FinishTicket`, `AbandonTicket`, and `DropTicket` return only an error.
     The factory does not know the Cell directory.
   - `TicketTrackerPort` for the board: which tickets are ready, waiting,
-    started, withdrawn, or closed as not planned, whether one carries the
-    failure label, the `Mark…` commands that set its status, and
-    `ReportFailure`.
+    started, withdrawn, closed as not planned, or merged (`MergedTickets`:
+    in the done column, 「マージ済み」 by default, and closed within the last
+    day, other than as not planned), whether one carries the failure label,
+    the `Mark…` commands that set its status, and `ReportFailure`.
   - `CodeReviewPort` for pull requests, with `PullRequestLookup`, which
     holds the repository and number of the pull request, and
     `PullRequestState`.
@@ -112,10 +113,16 @@ apply here too, with the exceptions below.
   and only `githubproject` knows the column names and the name of the
   Status field.
 - `githubproject` also decides which issues are ready, waiting, started,
-  withdrawn, or closed as not planned, and writes the stage in a failure
-  comment from the card's column. This is an exception to the rule in
+  withdrawn, closed as not planned, or merged (in the done column and
+  closed within the last day, other than as not planned), and writes the
+  stage in a failure comment from the card's column. This is an exception to the rule in
   `domain-model.md` that an adapter does not decide what values mean: the
   board is the factory's ticket store and its columns carry the meaning.
+  The finish workflow runs `paracell done` for each merged ticket without
+  moving its card, which is already in the done column. The factory does
+  not record whether a ticket was cleaned up, so the same card may get
+  `paracell done` again until a day has passed since its issue closed, and
+  the board's 「Item closed」 workflow may stay on.
   Which tickets the factory handles is not known to the adapter: they are
   the running `ticket-<id>` workflows, and the workflow passes their ticket
   IDs in.

@@ -45,9 +45,6 @@ func finishIfMerged(ctx workflow.Context, ticket port.TicketRef) error {
 	return mark(ctx, activities.MarkDone, ticket, "done")
 }
 
-// finishTicket runs paracell done for the ticket. A ticket already finished
-// is finished again without an error, so a merged card may be passed on
-// every run.
 func finishTicket(ctx workflow.Context, ticket port.TicketRef) error {
 	if err := workflow.ExecuteActivity(portContext(ctx), activities.FinishTicket, ticket).Get(ctx, nil); err != nil {
 		return fmt.Errorf("finish %s: %w", describe(ticket), err)

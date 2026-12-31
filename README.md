@@ -29,7 +29,7 @@
 | enqueue | `enqueue` | Schedule `paracell-enqueue`（5 分ごと） | Status が「実装待ち」で失敗ラベルの付いていない open な issue を古い順に、headless の `claude -p` が paracell-queue スキルでキューに登録し、agent が `queued` と報告したらカードを「キュー済み」にする |
 | dispatch | `dispatch` | Schedule `paracell-dispatch`（30 秒ごと） | `maxImplementing` から「実装中」のカードの枚数を引いた空き枠のぶんだけ、「キュー済み」の open な issue をボードの順に `paracell start <ID> --headless` で開始し、カードを「実装中」にして `implement-<ID>` を起動する。`implement-<ID>` は待たず、覚えない。開始に失敗したチケットは飛ばして次へ進み、「キュー済み」に残って次の回にまた試す |
 | implement | `implement-<ID>` | dispatch | `paracell enter <ID> -- claude -p` で Cell の中の agent に実装から PR 作成までを任せ、PR ができたらカードを「PRレビュー中」にする。agent が動いているあいだ 1 分ごとに issue を読み、not planned で閉じられていたら agent を止めてカードを動かさずに終わる。実装は ticket-to-pr-lite が担う（[実装の agent](#実装の-agent)）。agent は issue のリポジトリの worktree に `cd` で移って `/ticket-to-pr-lite:ticket-to-pr <issue の URL>` を実行し、それが commit したら PR の base（ブランチの upstream）を読んで push し、PR を作る。状態を持たず、入力はチケットだけ。Claude のセッション ID はチケット ID から決まる UUID で、activity のリトライでは同じセッションを `--resume` する |
-| finish | `finish` | Schedule `paracell-finish`（1 分ごと） | 「PRレビュー中」のカードのうち PR が merged のものを `paracell done` で終え、カードを「マージ済み」にする。merged 以外は何もしない。PR のコメントとレビューは読まない。続けて、「マージ済み」のカードのうち issue が完了で閉じてから 1 日以内のものも `paracell done` で終える（カードは動かさない） |
+| finish | `finish` | Schedule `paracell-finish`（1 分ごと） | 「PRレビュー中」のカードのうち PR が merged のものを `paracell done` で終え、カードを「マージ済み」にする。merged 以外は何もしない。PR のコメントとレビューは読まない。続けて、「マージ済み」のカードのうち issue が not planned 以外で閉じてから 1 日以内のものも `paracell done` で終える（カードは動かさない） |
 | withdraw | `withdraw` | Schedule `paracell-withdraw`（1 分ごと） | 人が「計画中」か「実装対象外」に戻した open な issue を `paracell dequeue` でキューから外す。カードは人が置いた列のまま |
 | not-planned | `not-planned` | Schedule `paracell-not-planned`（1 分ごと） | not planned で閉じられた issue を、開始前（カードが「実装中」「PRレビュー中」以外）なら `paracell dequeue`、開始後なら `paracell abandon` で終え、カードを「実装対象外」にする |
 
@@ -44,7 +44,7 @@
 | キュー済み | factory | enqueue がキューに登録したとき |
 | 実装中 | factory | dispatch が開始したとき |
 | PRレビュー中 | factory | agent が PR を作ったとき |
-| マージ済み | factory または組み込みのワークフロー「Item closed」 | PR が merged になり `paracell done` で終えたとき |
+| マージ済み | factory または組み込みのワークフロー「Item closed」 | PR が merged になり issue が閉じたとき（「Item closed」がすぐ動かす。off なら finish が `paracell done` で終えてから動かす） |
 | 実装対象外 | 人または factory | not planned で閉じられたとき |
 
 `Closes #N` の PR を merge すると issue が閉じ、組み込みのワークフロー「Item closed」がカードをすぐ「マージ済み」に動かします。「Item closed」は on のままでかまいません。finish は「マージ済み」のカードのうち、issue が閉じてから 1 日以内のものを `paracell done` で終えるので、finish より先にカードが動いても Cell とチケットは次の finish で片付きます。
@@ -307,7 +307,7 @@ paracell-factory log <ID>
 
 3. paracell に残った番号の ID のチケットを片付ける（`paracell ls` と `paracell planned` で確かめる）。
    - まだ開始していないもの（カードが「キュー済み」）は `paracell dequeue <番号>` でキューから外し、カードを「実装待ち」に戻す。新しい worker が `fullDatabaseId` の ID で取り込み直します。
-   - 開始済みのもの（カードが「実装中」か「PRレビュー中」）は、PR が merged なら `paracell done <番号>`、closed なら `paracell abandon <番号>` で手で終え、カードを「Done」か「実装対象外」に動かす。続けたいものは `paracell abandon <番号>` と `paracell clean` で片付けてから、カードを「実装待ち」に戻す。
+   - 開始済みのもの（カードが「実装中」か「PRレビュー中」）は、PR が merged なら `paracell done <番号>`、closed なら `paracell abandon <番号>` で手で終え、カードを「マージ済み」か「実装対象外」に動かす。続けたいものは `paracell abandon <番号>` と `paracell clean` で片付けてから、カードを「実装待ち」に戻す。
 4. `paracell-factory.yaml` の `tickets.repository` は消してよい（残っていても無視します）。
 5. 古い worker を止め、新しい worker を起動する。
 
@@ -339,7 +339,7 @@ enqueue、dispatch、`ticket-<issue>` のコードと activity の戻り値が�
 
 3. 終了させたチケットは人が仕上げる。新しい worker は動いている `ticket-<issue>` だけを扱うので、終了させたチケットは拾い直しません。
    - まだ開始していないもの（カードが「キュー済み」）は、`paracell dequeue <issue>` でキューから外し、カードを「実装待ち」に戻すと、enqueue がもう一度取り込みます。
-   - 開始済みのもの（カードが「実装中」か「PRレビュー中」）は、PR が merged なら `paracell done <issue>`、closed なら `paracell abandon <issue>` で手で終え、カードを「Done」か「実装対象外」に動かす。
+   - 開始済みのもの（カードが「実装中」か「PRレビュー中」）は、PR が merged なら `paracell done <issue>`、closed なら `paracell abandon <issue>` で手で終え、カードを「マージ済み」か「実装対象外」に動かす。
 4. 古い worker を止め、`paracell-factory` を入れて、プロジェクトのルートで起動する。常駐させているなら、launchd などのジョブの `ProgramArguments` を `paracell factory` から `paracell-factory` に置き換える。`paracell-factory` は PATH の `paracell` を呼ぶので、ジョブの PATH に `paracell` を含める。
 
 ## 状態を Temporal に持っていた factory から移る

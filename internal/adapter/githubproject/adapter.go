@@ -96,15 +96,11 @@ type Adapter struct {
 	StatusField   string
 	Columns       Columns
 	FailureLabel  string
-	// Now returns the current time. It is time.Now when nil.
-	Now func() time.Time
+	Now           func() time.Time
 }
 
 var _ port.TicketTrackerPort = Adapter{}
 
-// mergedCleanupWindow is how long after its issue closed a card in the done
-// column is still returned by MergedTickets. It keeps the number of
-// paracell done calls from growing with the cards in the done column.
 const mergedCleanupWindow = 24 * time.Hour
 
 type issueState string
@@ -174,7 +170,7 @@ type boardItemRecord struct {
 		DatabaseID  databaseID `json:"fullDatabaseId"`
 		Number      int        `json:"number"`
 		CreatedAt   time.Time  `json:"createdAt"`
-		ClosedAt    *time.Time `json:"closedAt"`
+		ClosedAt    time.Time  `json:"closedAt"`
 		State       string     `json:"state"`
 		StateReason string     `json:"stateReason"`
 		Repository  struct {
@@ -266,21 +262,11 @@ func (a Adapter) InReviewTickets(ctx context.Context) ([]port.TicketRef, error) 
 	})
 }
 
-// MergedTickets returns the cards in the done column whose issue closed,
-// other than as not planned, within the last day. The column alone tells
-// that the pull request merged: a card a person moved there counts too.
 func (a Adapter) MergedTickets(ctx context.Context) ([]port.TicketRef, error) {
-	since := a.now().Add(-mergedCleanupWindow)
+	since := a.Now().Add(-mergedCleanupWindow)
 	return a.ticketsWhere(ctx, func(issue boardIssue) bool {
 		return issue.state == issueClosed && issue.column == a.Columns.done && !issue.closedAt.Before(since)
 	})
-}
-
-func (a Adapter) now() time.Time {
-	if a.Now == nil {
-		return time.Now()
-	}
-	return a.Now()
 }
 
 // WithdrawnTickets returns the open issues that a person moved back to the
@@ -517,17 +503,14 @@ func (r boardItemRecord) issue() (boardIssue, error) {
 	if err != nil {
 		return boardIssue{}, err
 	}
-	issue := boardIssue{
+	return boardIssue{
 		ticket:    ticket,
 		column:    r.column(),
 		state:     state,
 		labels:    labelNames(r.Content.Labels.Nodes),
 		createdAt: r.Content.CreatedAt,
-	}
-	if r.Content.ClosedAt != nil {
-		issue.closedAt = *r.Content.ClosedAt
-	}
-	return issue, nil
+		closedAt:  r.Content.ClosedAt,
+	}, nil
 }
 
 func labelNames(records []labelRecord) []string {

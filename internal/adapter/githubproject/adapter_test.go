@@ -126,7 +126,7 @@ func testColumns(t *testing.T) Columns {
 
 func newAdapter(t *testing.T, runner Runner) Adapter {
 	t.Helper()
-	return Adapter{Runner: runner, Owner: "hgsg11", ProjectNumber: 1, StatusField: "Status", Columns: testColumns(t), FailureLabel: "要対応"}
+	return Adapter{Runner: runner, Owner: "hgsg11", ProjectNumber: 1, StatusField: "Status", Columns: testColumns(t), FailureLabel: "要対応", Now: func() time.Time { return testNow }}
 }
 
 // idOf returns the fullDatabaseId of issue o/r#number in these tests. It
@@ -276,31 +276,25 @@ func TestInReviewTickets_AC9_PRレビュー中のカードをnot_plannedで閉�
 	}
 }
 
-func TestMergedTickets_Doneの列で完了で閉じてから1日以内のissueだけを返す(t *testing.T) {
-	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
-	closed := func(number int, column string, reason string, closedAt time.Time) card {
-		return card{number: number, column: column, state: "CLOSED", reason: reason, closedAt: closedAt}
-	}
-	notPlanned := closed(5, "Done", "NOT_PLANNED", now.Add(-time.Hour))
-	runner := &fakeRunner{outputs: []string{boardPage(t,
-		closed(1, "Done", "COMPLETED", now.Add(-time.Hour)),
-		closed(2, "Done", "", now.Add(-24*time.Hour)),
-		closed(3, "Done", "COMPLETED", now.Add(-24*time.Hour-time.Second)),
-		openIssue(4, "Done"),
-		notPlanned,
-		closed(6, "PRレビュー中", "COMPLETED", now.Add(-time.Hour)),
-		closed(7, "Done", "DUPLICATE", now.Add(-time.Minute)),
-		card{number: 8, column: "Done", state: "CLOSED", reason: "COMPLETED"},
-	)}}
-	adapter := newAdapter(t, runner)
-	adapter.Now = func() time.Time { return now }
+var testNow = time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 
-	got, err := adapter.MergedTickets(context.Background())
+func closedCard(number int, column string, reason string, closedAt time.Time) card {
+	return card{number: number, column: column, state: "CLOSED", reason: reason, closedAt: closedAt}
+}
+
+func TestMergedTickets_AC2_完了の列で閉じてから1日以内のissueを返しクエリでclosedAtを読む(t *testing.T) {
+	runner := &fakeRunner{outputs: []string{boardPage(t,
+		closedCard(1, "Done", "COMPLETED", testNow.Add(-time.Hour)),
+		closedCard(2, "Done", "", testNow.Add(-24*time.Hour)),
+		closedCard(3, "Done", "DUPLICATE", testNow.Add(-time.Minute)),
+	)}}
+
+	got, err := newAdapter(t, runner).MergedTickets(context.Background())
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"1", "2", "7"}; !slices.Equal(numbers(got), want) {
+	if want := []string{"1", "2", "3"}; !slices.Equal(numbers(got), want) {
 		t.Fatalf("MergedTickets = %v, want %v", got, want)
 	}
 	if !strings.Contains(argValue(runner.commands[0], "query"), "closedAt") {
@@ -308,14 +302,22 @@ func TestMergedTickets_Doneの列で完了で閉じてから1日以内のissue�
 	}
 }
 
-func TestMergedTickets_Nowがなければ今の時刻で決める(t *testing.T) {
-	recent := card{number: 1, column: "Done", state: "CLOSED", reason: "COMPLETED", closedAt: time.Now().Add(-time.Hour)}
-	old := card{number: 2, column: "Done", state: "CLOSED", reason: "COMPLETED", closedAt: time.Now().Add(-48 * time.Hour)}
+func TestMergedTickets_AC4_1日を過ぎたものと開いたものとnot_plannedと他の列のものは返さない(t *testing.T) {
+	runner := &fakeRunner{outputs: []string{boardPage(t,
+		closedCard(1, "Done", "COMPLETED", testNow.Add(-24*time.Hour-time.Second)),
+		openIssue(2, "Done"),
+		closedCard(3, "Done", "NOT_PLANNED", testNow.Add(-time.Hour)),
+		closedCard(4, "PRレビュー中", "COMPLETED", testNow.Add(-time.Hour)),
+		card{number: 5, column: "Done", state: "CLOSED", reason: "COMPLETED"},
+	)}}
 
-	got, err := newAdapter(t, &fakeRunner{outputs: []string{boardPage(t, recent, old)}}).MergedTickets(context.Background())
+	got, err := newAdapter(t, runner).MergedTickets(context.Background())
 
-	if err != nil || !slices.Equal(numbers(got), []string{"1"}) {
-		t.Fatalf("MergedTickets = %v, %v; want [1]", got, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("MergedTickets = %v, want none", got)
 	}
 }
 

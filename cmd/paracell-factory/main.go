@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	factory "github.com/hgsg11/paracell-factory/internal"
 	"github.com/hgsg11/paracell-factory/internal/adapter/claude"
@@ -237,17 +238,10 @@ func run(ctx context.Context, args []string, root string) error {
 			NotPlannedPollInterval: factoryconfig.NotPlannedPollInterval,
 		},
 	}, factory.Ports{
-		Paracell: paracellcli.Adapter{Runner: execRunner, Root: root},
-		TicketTracker: githubproject.Adapter{
-			Runner:        execRunner,
-			Owner:         cfg.Tickets.Project.Owner,
-			ProjectNumber: cfg.Tickets.Project.Number,
-			StatusField:   cfg.Tickets.StatusField,
-			Columns:       cfg.Tickets.Columns,
-			FailureLabel:  cfg.Tickets.FailureLabel,
-		},
-		CodeReview: githubpr.Adapter{Runner: execRunner},
-		Agent:      claude.Adapter{Runner: execRunner, Root: root, Logs: logStore, Permissions: cfg.Implement.Permissions},
+		Paracell:      paracellcli.Adapter{Runner: execRunner, Root: root},
+		TicketTracker: newTicketTracker(execRunner, cfg.Tickets),
+		CodeReview:    githubpr.Adapter{Runner: execRunner},
+		Agent:         claude.Adapter{Runner: execRunner, Root: root, Logs: logStore, Permissions: cfg.Implement.Permissions},
 	})
 	if err != nil {
 		return err
@@ -258,4 +252,16 @@ func run(ctx context.Context, args []string, root string) error {
 		close(interrupt)
 	}()
 	return factoryWorker.Run(interrupt)
+}
+
+func newTicketTracker(runner githubproject.Runner, tickets factoryconfig.Tickets) githubproject.Adapter {
+	return githubproject.Adapter{
+		Runner:        runner,
+		Owner:         tickets.Project.Owner,
+		ProjectNumber: tickets.Project.Number,
+		StatusField:   tickets.StatusField,
+		Columns:       tickets.Columns,
+		FailureLabel:  tickets.FailureLabel,
+		Now:           time.Now,
+	}
 }

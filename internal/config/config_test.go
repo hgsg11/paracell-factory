@@ -104,6 +104,24 @@ func TestLoad_AC6_省略した項目は既定値になる(t *testing.T) {
 	}
 }
 
+func TestLoad_AC1_doneを省略すればマージ済みで書けばその名前になる(t *testing.T) {
+	omitted := writeConfig(t, minimalTickets)
+	written := writeConfig(t, minimalTickets+"  status:\n    done: Shipped\n")
+
+	omittedCfg, omittedErr := Load(omitted)
+	writtenCfg, writtenErr := Load(written)
+
+	if omittedErr != nil || writtenErr != nil {
+		t.Fatalf("errors = %v, %v", omittedErr, writtenErr)
+	}
+	if want := newColumns(t, "計画中", "実装待ち", "キュー済み", "実装中", "PRレビュー中", "マージ済み", "実装対象外"); omittedCfg.Tickets.Columns != want {
+		t.Fatalf("columns without done = %+v, want %+v", omittedCfg.Tickets.Columns, want)
+	}
+	if want := newColumns(t, "計画中", "実装待ち", "キュー済み", "実装中", "PRレビュー中", "Shipped", "実装対象外"); writtenCfg.Tickets.Columns != want {
+		t.Fatalf("columns with done = %+v, want %+v", writtenCfg.Tickets.Columns, want)
+	}
+}
+
 func TestLoad_AC6_空白だけの失敗ラベルは既定値になる(t *testing.T) {
 	path := writeConfig(t, minimalTickets+"  failureLabel: \"  \"\n")
 
