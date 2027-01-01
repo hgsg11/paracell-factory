@@ -21,6 +21,7 @@ type fakeParacell struct {
 	mu          sync.Mutex
 	startErrs   map[string]error
 	finishErr   error
+	finishErrs  map[string]error
 	abandonErrs []error
 	dropErrs    map[string]error
 	started     []string
@@ -40,6 +41,9 @@ func (p *fakeParacell) FinishTicket(_ context.Context, ticket port.TicketRef) er
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.finished = append(p.finished, ticket.ID)
+	if err := p.finishErrs[ticket.ID]; err != nil {
+		return err
+	}
 	return p.finishErr
 }
 
@@ -78,6 +82,8 @@ type fakeTracker struct {
 	queued              []port.TicketRef
 	implementing        []port.TicketRef
 	inReview            []port.TicketRef
+	merged              []port.TicketRef
+	mergedErr           error
 	withdrawn           []port.TicketRef
 	notPlannedUnstarted []port.TicketRef
 	notPlannedStarted   []port.TicketRef
@@ -105,6 +111,14 @@ func (t *fakeTracker) ImplementingTickets(context.Context) ([]port.TicketRef, er
 
 func (t *fakeTracker) InReviewTickets(context.Context) ([]port.TicketRef, error) {
 	return t.answer("InReviewTickets", func() []port.TicketRef { return t.inReview }), nil
+}
+
+func (t *fakeTracker) MergedTickets(context.Context) ([]port.TicketRef, error) {
+	merged := t.answer("MergedTickets", func() []port.TicketRef { return t.merged })
+	if t.mergedErr != nil {
+		return nil, t.mergedErr
+	}
+	return merged, nil
 }
 
 func (t *fakeTracker) WithdrawnTickets(context.Context) ([]port.TicketRef, error) {
@@ -290,7 +304,7 @@ type factoryFakes struct {
 
 func newFakes() factoryFakes {
 	return factoryFakes{
-		paracell:   &fakeParacell{startErrs: map[string]error{}, dropErrs: map[string]error{}},
+		paracell:   &fakeParacell{startErrs: map[string]error{}, finishErrs: map[string]error{}, dropErrs: map[string]error{}},
 		tracker:    &fakeTracker{closedAsNotPlanned: map[string]bool{}, markErrs: map[mark]error{}},
 		codeReview: &fakeCodeReview{merged: map[string]port.PullRequestLookup{}},
 		agent:      &fakeAgent{accepts: map[string]bool{}},

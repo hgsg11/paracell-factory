@@ -30,6 +30,7 @@ const boardQuery = `query($owner: String!, $number: Int!, $field: String!, $curs
               fullDatabaseId
               number
               createdAt
+              closedAt
               state
               stateReason
               repository { nameWithOwner }
@@ -95,9 +96,12 @@ type Adapter struct {
 	StatusField   string
 	Columns       Columns
 	FailureLabel  string
+	Now           func() time.Time
 }
 
 var _ port.TicketTrackerPort = Adapter{}
+
+const mergedCleanupWindow = 24 * time.Hour
 
 type issueState string
 
@@ -130,6 +134,7 @@ type boardIssue struct {
 	state     issueState
 	labels    []string
 	createdAt time.Time
+	closedAt  time.Time
 }
 
 type boardResponse struct {
@@ -165,6 +170,7 @@ type boardItemRecord struct {
 		DatabaseID  databaseID `json:"fullDatabaseId"`
 		Number      int        `json:"number"`
 		CreatedAt   time.Time  `json:"createdAt"`
+		ClosedAt    time.Time  `json:"closedAt"`
 		State       string     `json:"state"`
 		StateReason string     `json:"stateReason"`
 		Repository  struct {
@@ -253,6 +259,13 @@ func (a Adapter) ImplementingTickets(ctx context.Context) ([]port.TicketRef, err
 func (a Adapter) InReviewTickets(ctx context.Context) ([]port.TicketRef, error) {
 	return a.ticketsWhere(ctx, func(issue boardIssue) bool {
 		return issue.state != issueClosedAsNotPlanned && issue.column == a.Columns.inReview
+	})
+}
+
+func (a Adapter) MergedTickets(ctx context.Context) ([]port.TicketRef, error) {
+	since := a.Now().Add(-mergedCleanupWindow)
+	return a.ticketsWhere(ctx, func(issue boardIssue) bool {
+		return issue.state == issueClosed && issue.column == a.Columns.done && !issue.closedAt.Before(since)
 	})
 }
 
@@ -496,6 +509,7 @@ func (r boardItemRecord) issue() (boardIssue, error) {
 		state:     state,
 		labels:    labelNames(r.Content.Labels.Nodes),
 		createdAt: r.Content.CreatedAt,
+		closedAt:  r.Content.ClosedAt,
 	}, nil
 }
 

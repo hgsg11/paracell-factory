@@ -12,7 +12,9 @@ import (
 	"testing"
 
 	"github.com/hgsg11/paracell-factory/internal/adapter/claude"
+	"github.com/hgsg11/paracell-factory/internal/adapter/command"
 	"github.com/hgsg11/paracell-factory/internal/adapter/eventlog"
+	factoryconfig "github.com/hgsg11/paracell-factory/internal/config"
 	"github.com/hgsg11/paracell-factory/internal/domain/port"
 	"github.com/hgsg11/paracell-factory/internal/setup"
 	"go.temporal.io/sdk/log"
@@ -314,10 +316,24 @@ func TestRunInit_AC2_ボードとラベルと設定ファイルを作りURLと�
 	if want := []string{"copy hgsg11 alice app factory", "link alice/app", "label 要対応"}; strings.Join(board.calls, "|") != strings.Join(want, "|") {
 		t.Fatalf("calls = %q, want %q", board.calls, want)
 	}
-	for _, part := range []string{"https://github.com/users/alice/projects/5", filepath.Join(root, "paracell-factory.yaml"), "turn off the project's built-in workflow \"Item closed\"", "run paracell-factory"} {
+	for _, part := range []string{"https://github.com/users/alice/projects/5", filepath.Join(root, "paracell-factory.yaml"), "  2. start Temporal and run paracell-factory"} {
 		if !strings.Contains(stdout.String(), part) {
 			t.Errorf("output does not contain %q:\n%s", part, stdout.String())
 		}
+	}
+}
+
+func TestRunInit_AC7_Item_closedをoffにする案内を出さない(t *testing.T) {
+	root := t.TempDir()
+	writeWorkspaceFiles(t, root, "paracell.yaml")
+	var stdout bytes.Buffer
+
+	if err := runInit(t.Context(), &stdout, &fakeBoard{}, []string{"--repo", "alice/app"}, root); err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(stdout.String(), "Item closed") {
+		t.Errorf("output still asks to turn off Item closed:\n%s", stdout.String())
 	}
 }
 
@@ -377,17 +393,44 @@ func TestReadme_ログの置き場所とlogコマンドを書いている(t *tes
 	}
 }
 
-func TestReadme_initの節でproject組み込みの自動化Item_closedをoffにすると書いている(t *testing.T) {
+func TestReadme_AC7_Item_closedをoffにする案内を外しマージ済みの列と移行の手順を書いている(t *testing.T) {
 	content, err := os.ReadFile("../../README.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	initSection := section(string(content), "## すぐ使い始める（`paracell-factory init`）\n")
+	readme := string(content)
+	initSection := section(readme, "## すぐ使い始める（`paracell-factory init`）\n")
+	migration := section(readme, "## 「Done」の列を使っていた factory から移る\n")
 
-	for _, fragment := range []string{"Item closed", "off"} {
-		if !strings.Contains(initSection, fragment) {
-			t.Errorf("the init section does not contain %q", fragment)
+	if strings.Contains(initSection, "を off にして") || strings.Contains(initSection, "Workflows で off") {
+		t.Errorf("the init section still asks to turn off Item closed:\n%s", initSection)
+	}
+	for _, fragment := range []string{"マージ済み", "1 日以内", "done: マージ済み"} {
+		if !strings.Contains(readme, fragment) {
+			t.Errorf("README does not contain %q", fragment)
 		}
+	}
+	for _, fragment := range []string{"「Done」を「マージ済み」に改名", "`tickets.status.done: Done`"} {
+		if !strings.Contains(migration, fragment) {
+			t.Errorf("the migration section does not contain %q", fragment)
+		}
+	}
+}
+
+func TestRules_AC7_マージ済みの列の片付けを書きItem_closedをoffにする案内がない(t *testing.T) {
+	content, err := os.ReadFile("../../.claude/rules/factory.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := string(content)
+
+	for _, fragment := range []string{"`MergedTickets`", "「マージ済み」", "within the last", "other than as not planned", "`paracell done` for each merged ticket without\n  moving its card"} {
+		if !strings.Contains(rules, fragment) {
+			t.Errorf("the rules do not contain %q", fragment)
+		}
+	}
+	if strings.Contains(rules, "turn off") || strings.Contains(rules, "を off にして") {
+		t.Errorf("the rules ask to turn off Item closed:\n%s", rules)
 	}
 }
 
@@ -408,5 +451,18 @@ func TestReadme_ボードだけに状態を持たせるworkflowと入れ替え�
 		if !strings.Contains(migration, fragment) {
 			t.Errorf("the migration section does not contain %q", fragment)
 		}
+	}
+}
+
+func TestNewTicketTracker_AC2_ボードのadapterに時計を渡す(t *testing.T) {
+	tickets := factoryconfig.Tickets{StatusField: "Status", FailureLabel: "要対応"}
+
+	tracker := newTicketTracker(command.ExecRunner{}, tickets)
+
+	if tracker.Now == nil {
+		t.Fatal("newTicketTracker left Now unset; MergedTickets needs the clock")
+	}
+	if tracker.StatusField != "Status" || tracker.FailureLabel != "要対応" {
+		t.Fatalf("newTicketTracker = %+v, want the configured status field and failure label", tracker)
 	}
 }

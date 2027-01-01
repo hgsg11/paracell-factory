@@ -13,6 +13,7 @@ type TicketTrackerPort interface {
 	ImplementingTickets(ctx context.Context) ([]TicketRef, error)
 	// InReviewTickets returns the tickets whose pull request is in review.
 	InReviewTickets(ctx context.Context) ([]TicketRef, error)
+	MergedTickets(ctx context.Context) ([]TicketRef, error)
 	// WithdrawnTickets returns the tickets a person took off the queue.
 	WithdrawnTickets(ctx context.Context) ([]TicketRef, error)
 	// NotPlannedUnstartedTickets returns the tickets closed as not planned

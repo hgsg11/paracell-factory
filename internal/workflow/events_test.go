@@ -79,7 +79,7 @@ func TestEvents_AC2_何もしなかった回もworkflowの開始と終了とす�
 	}{
 		{factoryworkflow.EnqueueWorkflowName, []string{"ReadyTickets"}},
 		{factoryworkflow.DispatchWorkflowName, []string{"ImplementingTickets", "QueuedTickets"}},
-		{factoryworkflow.FinishWorkflowName, []string{"InReviewTickets"}},
+		{factoryworkflow.FinishWorkflowName, []string{"InReviewTickets", "MergedTickets"}},
 		{factoryworkflow.WithdrawWorkflowName, []string{"WithdrawnTickets"}},
 		{factoryworkflow.NotPlannedWorkflowName, []string{"NotPlannedUnstartedTickets", "NotPlannedStartedTickets"}},
 	} {

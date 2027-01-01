@@ -90,7 +90,7 @@ func TestLoad_AC6_省略した項目は既定値になる(t *testing.T) {
 	if cfg.Tickets.FailureLabel != "要対応" || cfg.Tickets.StatusField != "Status" {
 		t.Fatalf("failureLabel = %q, status field = %q; want 要対応 and Status", cfg.Tickets.FailureLabel, cfg.Tickets.StatusField)
 	}
-	if want := newColumns(t, "計画中", "実装待ち", "キュー済み", "実装中", "PRレビュー中", "Done", "実装対象外"); cfg.Tickets.Columns != want {
+	if want := newColumns(t, "計画中", "実装待ち", "キュー済み", "実装中", "PRレビュー中", "マージ済み", "実装対象外"); cfg.Tickets.Columns != want {
 		t.Fatalf("columns = %+v, want %+v", cfg.Tickets.Columns, want)
 	}
 	if cfg.Dispatch.MaxImplementing != 3 {
@@ -101,6 +101,24 @@ func TestLoad_AC6_省略した項目は既定値になる(t *testing.T) {
 	}
 	if p := cfg.Implement.Permissions; p.Mode != "" || p.AllowedTools != nil || p.DisallowedTools != nil {
 		t.Fatalf("permissions = %+v, want none", p)
+	}
+}
+
+func TestLoad_AC1_doneを省略すればマージ済みで書けばその名前になる(t *testing.T) {
+	omitted := writeConfig(t, minimalTickets)
+	written := writeConfig(t, minimalTickets+"  status:\n    done: Shipped\n")
+
+	omittedCfg, omittedErr := Load(omitted)
+	writtenCfg, writtenErr := Load(written)
+
+	if omittedErr != nil || writtenErr != nil {
+		t.Fatalf("errors = %v, %v", omittedErr, writtenErr)
+	}
+	if want := newColumns(t, "計画中", "実装待ち", "キュー済み", "実装中", "PRレビュー中", "マージ済み", "実装対象外"); omittedCfg.Tickets.Columns != want {
+		t.Fatalf("columns without done = %+v, want %+v", omittedCfg.Tickets.Columns, want)
+	}
+	if want := newColumns(t, "計画中", "実装待ち", "キュー済み", "実装中", "PRレビュー中", "Shipped", "実装対象外"); writtenCfg.Tickets.Columns != want {
+		t.Fatalf("columns with done = %+v, want %+v", writtenCfg.Tickets.Columns, want)
 	}
 }
 
@@ -169,7 +187,7 @@ func TestWriteNew_AC3_書いた設定をLoadで読むとプロジェクトと既
 	if cfg.Tickets.Project != (Project{Owner: "alice", Number: 7}) || cfg.Tickets.StatusField != "Status" || cfg.Tickets.FailureLabel != "要対応" {
 		t.Fatalf("tickets = %+v", cfg.Tickets)
 	}
-	if want := newColumns(t, "計画中", "実装待ち", "キュー済み", "実装中", "PRレビュー中", "Done", "実装対象外"); cfg.Tickets.Columns != want {
+	if want := newColumns(t, "計画中", "実装待ち", "キュー済み", "実装中", "PRレビュー中", "マージ済み", "実装対象外"); cfg.Tickets.Columns != want {
 		t.Fatalf("columns = %+v, want %+v", cfg.Tickets.Columns, want)
 	}
 	if cfg.Dispatch.MaxImplementing != 3 {
